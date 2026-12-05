@@ -324,7 +324,11 @@ rl.on('line', line => {
   }
 })
 rl.on('close', () => {
-  if (me) writeEntry(me, loadPlan(me.dir).goal, 0) // the host closed us: this chat has ended
+  if (me) {
+    const m = readMeta(me.dir)
+    mirrorChat(me, m.transcript, false, 0) // one last save of the conversation, with no "working" left on
+    writeEntry(me, loadPlan(me.dir).goal, 0) // the host closed us: this chat has ended
+  }
   stopViewer()
   process.exit(0)
 })

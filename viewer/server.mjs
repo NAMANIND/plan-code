@@ -11,6 +11,10 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+// One bad request or a missing file must never take the shared viewer down for every chat: log it and carry on.
+process.on('uncaughtException', e => console.error('plan-code viewer:', e && e.stack ? e.stack : e))
+process.on('unhandledRejection', e => console.error('plan-code viewer:', e))
+
 const arg = (k, d) => {
   const i = process.argv.indexOf('--' + k)
   return i > -1 ? process.argv[i + 1] : d

@@ -11,7 +11,7 @@
 import { spawnSync } from 'node:child_process'
 import { abandonRun, applyAction, approvedPaths, finishRun, isApproval } from '../core/state.mjs'
 import { check, claudeCall } from '../core/gate.mjs'
-import { applyPending, chatPaths, drainInbox, initChat, loadPlan, pushInbox, readMeta, updatePlan, writeEntry, writeMeta, writePid } from '../core/store.mjs'
+import { applyPending, chatPaths, drainInbox, initChat, loadPlan, mirrorChat, pushInbox, readMeta, updatePlan, writeEntry, writeMeta, writePid } from '../core/store.mjs'
 
 const OWN = /^mcp__(?:plugin_plan-code_plan-code|plan-code)__/
 
@@ -45,6 +45,7 @@ async function main() {
 
   if (ev === 'SessionEnd') {
     remember({ working: false, since: 0 })
+    mirrorChat(chat, input.transcript_path || meta.transcript, false, 0) // the finished conversation, for the viewer's history
     writeEntry(chat, loadPlan(chat.dir).goal, 0)
     return
   }
@@ -99,6 +100,8 @@ async function main() {
       return out({ decision: 'block', reason: `[plan-code] These approved files are not written yet: ${left.join(', ')}. Write them now (plan_note before each, plan_changed after), or tell the user why you cannot.` })
     }
     remember({ working: false, since: 0 })
+    // Save the conversation as it stands now, so a chat that ends right after this stop never keeps a cut-off history.
+    mirrorChat(chat, input.transcript_path || meta.transcript, false, 0)
     // Stopped again with approved files unwritten: they go back to waiting. Otherwise the run ends the usual way.
     await updatePlan(chat, cur => (cur.run !== 'running' ? cur : left.length && input.stop_hook_active ? abandonRun(cur) : finishRun(cur)))
   }

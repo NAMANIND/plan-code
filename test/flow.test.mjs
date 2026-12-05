@@ -157,3 +157,19 @@ test('Plan Code never shares a state folder or registry id with Plan Gate', asyn
   expect(fs.existsSync(path.join(chat.reg, 'pc-s1.json'))).toBe(true)
   expect(fs.existsSync(path.join(chat.reg, 's1.json'))).toBe(false)
 })
+
+test('the chat history is saved at every stop and when the session ends', () => {
+  const transcript = path.join(tmp, 't.jsonl')
+  const line = (type, content) => JSON.stringify({ type, message: { role: type, content } })
+  fs.writeFileSync(transcript, [line('user', 'hello there'), line('assistant', [{ type: 'text', text: 'Hi!' }]), line('assistant', [{ type: 'tool_use', name: 'Read', input: { file_path: '/p/a.ts' } }])].join('\n') + '\n')
+  hook('SessionStart', { session_id: 's2', transcript_path: transcript })
+  hook('Stop', { session_id: 's2', transcript_path: transcript })
+  const c2 = chatPaths(project, 's2')
+  const saved = () => JSON.parse(fs.readFileSync(path.join(c2.dir, 'chat.json'), 'utf8'))
+  expect(saved().working).toBe(false)
+  expect(saved().messages.map(m => m.text)).toEqual(['hello there', 'Hi!', 'a.ts'])
+  // a reply written after the stop is in the history once the session ends
+  fs.appendFileSync(transcript, line('assistant', [{ type: 'text', text: 'Bye.' }]) + '\n')
+  hook('SessionEnd', { session_id: 's2', transcript_path: transcript })
+  expect(saved().messages.at(-1).text).toBe('Bye.')
+})
