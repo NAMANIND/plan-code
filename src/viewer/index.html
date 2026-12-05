@@ -167,6 +167,7 @@ body.ended .gate,body.ended #xacts{pointer-events:none;opacity:.45}
 .btn.gate .gs{display:none}
 .btn.quit{width:100%;border-color:var(--del);color:var(--del);text-align:center}
 .qhint{display:block;color:var(--mute);font-size:11px;line-height:1.35;margin-top:6px}
+.dsumtxt{padding:8px 12px;border-bottom:1px solid var(--line);font-size:12.5px;line-height:1.45}.dsumtxt p{margin:0 0 4px}.dsumtxt .sum{color:var(--mute)}
 .dlgback{position:fixed;inset:0;z-index:98;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
 .dlg{background:var(--win);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.28);padding:18px;width:min(340px,86vw)}
 .dlg h3{margin:0 0 6px;font-size:14px}.dlg p{margin:0 0 14px;font-size:12.5px;line-height:1.45;color:var(--mute)}
@@ -421,7 +422,7 @@ document.documentElement.dataset.theme=t;if(s.chatOpen===false)document.document
     </section>
     <section class="col panel" aria-label="Claude chat">
       <div class="rsz" id="rsz" role="separator" aria-orientation="vertical" aria-label="Resize the chat panel" title="Drag to resize. Double-click to reset." tabindex="0"></div>
-      <details class="about" id="about" open><summary id="aboutsum">About this file</summary><div class="atabs" id="atabs"></div><div id="aboutbody"></div></details>
+      <details class="about" id="about"><summary id="aboutsum">About this file</summary><div class="atabs" id="atabs"></div><div id="aboutbody"></div></details>
       <div class="chatbar">Claude</div>
       <div class="scroll" id="side"></div>
       <form class="composer" id="askform">

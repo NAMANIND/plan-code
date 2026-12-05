@@ -432,6 +432,11 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
     if (!d.hadBaseline || !d.exists) return false // nothing to compare yet: show the file instead
     if (!(d.adds + d.dels)) { C.appendChild(el('div', 'empty', 'No changes yet. Claude has not edited this file.')); return true }
     C.appendChild(el('div', 'dsum', '<span class="da">+' + d.adds + '</span> <span class="dd">−' + d.dels + '</span> ' + (d.isNew ? 'new file' : 'against the file before Claude touched it')))
+    // The summary of what changed sits with the diff: the agent's own sentence, then the plain lines.
+    var sumBox = el('div', 'dsumtxt'), did = CH[rel] && CH[rel].node && CH[rel].node.did
+    if (did) { var dp = el('p', ''); dp.textContent = did; sumBox.appendChild(dp) }
+    summarize(d).forEach(function (t: string) { var sp = el('p', 'sum', ''); sp.textContent = t; sumBox.appendChild(sp) })
+    if (sumBox.childNodes.length) C.appendChild(sumBox)
     d.ops.forEach(function (o: DiffOp) {
       var kind = o[0]
       var row = el('div', 'ln ' + (kind === '+' ? 'add' : kind === '-' ? 'del' : kind === '~' ? 'hunk' : ''))

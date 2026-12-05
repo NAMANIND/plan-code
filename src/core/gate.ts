@@ -8,6 +8,20 @@ import type { Call, Plan } from './types.js'
 // A redirect counts only after whitespace or line start, so "=>" and "->" in code never match.
 export const SHELL_WRITE = /(^|\s)\d?>{1,2}\s*(?!\/dev\/|&)[^\s|&;<>]+|\bsed\s+(-[a-z]*i|--in-place)|\btee\b|\bperl\s+-[a-z]*i/
 
+// Best effort, part two: commands that change files without a redirect.
+//  - a file-changing command used as a command word (start of line, or after ; & | or a subshell)
+//  - git commands that rewrite the working tree
+//  - an interpreter (python, node, ruby, perl, php, deno, bun) whose code calls a write API, inline or by heredoc
+// Read-only uses of the same programs (python -c "print(1)", node -e "a => a") stay allowed.
+export const SHELL_MUTATE = new RegExp(
+  [
+    String.raw`(^|[;&|(]|&&|\|\|)\s*(sudo\s+)?(cp|mv|rm|touch|install|ln|truncate|patch|rsync)\b`,
+    String.raw`\bdd\b[^;&|]*\bof=`,
+    String.raw`\bgit\s+(apply|checkout\s+--|restore|stash|reset\s+--hard|clean|rm|mv)(\s|$)`,
+    String.raw`\b(python3?|node|ruby|perl|php|deno|bun)\b[\s\S]*(writeFile|appendFile|write_text|write_bytes|\.write\(|open\([^)]*['"][wax+]|fs\.(write|append|copy|rename|unlink|rm)|File\.write|shutil\.|os\.(remove|rename|unlink)|unlink)`,
+  ].join('|'),
+)
+
 // Claude Code's tools. Another provider writes its own version of this one function.
 export function claudeCall(tool: string, input: Record<string, unknown> = {}): Call {
   if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(tool)) return { kind: 'edit', files: [String(input.file_path ?? input.notebook_path ?? '')].filter(Boolean) }
@@ -22,8 +36,8 @@ const inProject = (cwd: string, file: string): boolean => cwd === '' || file.sta
 export function check(call: Call, plan: Plan, cwd: string, callId = ''): { decision: 'allow' | 'deny'; reason?: string; plan: Plan } {
   if (!plan.active) return { decision: 'allow', plan }
   if (call.kind === 'shell') {
-    if (SHELL_WRITE.test(call.command ?? '')) {
-      return { decision: 'deny', plan, reason: 'plan-code: while a plan is active, write files with the edit tools so the plan gate can check them (best-effort shell guard).' }
+    if (SHELL_WRITE.test(call.command ?? '') || SHELL_MUTATE.test(call.command ?? '')) {
+      return { decision: 'deny', plan, reason: 'plan-code: while a plan is active, change files with the edit tools so the plan gate can check them (best-effort shell guard). If you need this command, ask the user.' }
     }
     return { decision: 'allow', plan }
   }

@@ -76,6 +76,17 @@ test('shell guard: redirects and in-place edits are blocked, arrows in code are 
   expect(SHELL_WRITE.test('x => y')).toBe(false)
 })
 
+test('shell guard: file-changing commands and interpreter writes are blocked, read-only ones are not', () => {
+  const sh = (command: string) => check({ kind: 'shell', command }, plan(), CWD).decision
+  const bad = [
+    'cp a b', 'mv a.ts b.ts', 'rm -rf src', 'ls && rm x', 'touch f', 'sudo rm x', 'git apply p.diff', 'git checkout -- f.ts', 'git restore f', 'git stash', 'git reset --hard',
+    "python3 -c \"open('f','w').write('x')\"", "python - <<'EOF'\nfrom pathlib import Path\nPath('f').write_text('x')\nEOF", "node -e \"require('fs').writeFileSync('f','x')\"", 'dd if=a of=b',
+  ]
+  for (const b of bad) expect(sh(b)).toBe('deny')
+  const ok = ['ls -la', 'cat f', 'git status', 'git diff', 'git log --oneline', 'npm test', 'npm run build', 'grep -rn rm src', 'echo "cp is a word"', 'python3 -c "print(1)"', "node -e \"console.log(1)\"", 'curl -s localhost:1234/ping']
+  for (const o of ok) expect(sh(o)).toBe('allow')
+})
+
 test('Claude Code tool calls become gate calls', () => {
   expect(claudeCall('Edit', { file_path: '/p/a.ts' })).toEqual({ kind: 'edit', files: ['/p/a.ts'] })
   expect(claudeCall('Write', { file_path: '/p/a.ts' }).kind).toBe('edit')
