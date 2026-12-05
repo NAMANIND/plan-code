@@ -254,6 +254,7 @@ function listChats() {
         folder: c.ROOT,
         title: titleOf(c),
         provider: providerInfo(c.provider),
+        active: !!s.active,
         ended: !!c.ended,
         last: activityOf(c),
         total: s.nodes.length,
@@ -264,6 +265,20 @@ function listChats() {
         paused: s.run === 'paused',
     }));
 }
+// ---- the chat list, pushed to every open page the moment it changes ----
+const chatClients = new Set();
+let lastChats = '';
+function pushChats() {
+    if (chatClients.size === 0)
+        return;
+    const json = JSON.stringify({ chats: listChats() });
+    if (json === lastChats)
+        return;
+    lastChats = json;
+    for (const r of chatClients)
+        r.write(`event: chats\ndata: ${json}\n\n`);
+}
+setInterval(pushChats, 800).unref();
 function pickChat(url) {
     const id = url.searchParams.get('s');
     if (id)
@@ -517,6 +532,7 @@ function pushState(c) {
     snapshot(c, s);
     for (const res of c.clients)
         res.write(`event: state\ndata: ${json}\n\n`);
+    pushChats();
 }
 // The session chat the plugin mirrors into chat.json, pushed to the page as it changes.
 const readChat = (c) => {
@@ -650,6 +666,33 @@ const server = http.createServer((req, res) => {
         });
         return;
     }
+    if (url.pathname === '/chats-events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+        chatClients.add(res);
+        req.on('close', () => chatClients.delete(res));
+        scanRegistry();
+        res.write(`event: chats\ndata: ${JSON.stringify({ chats: listChats() })}\n\n`);
+        return;
+    }
+    // Remove an earlier (ended) chat from the history: its registry entry goes, the page forgets it. A running chat stays.
+    if (url.pathname === '/remove' && req.method === 'POST') {
+        const id = url.searchParams.get('id') || '';
+        const gone = sessions.get(id);
+        if (!REGISTRY || !/^[A-Za-z0-9_-]{1,80}$/.test(id) || !gone)
+            return send(res, 404, { error: 'no such chat' });
+        if (!gone.ended)
+            return send(res, 409, { error: 'this chat is still running' });
+        try {
+            fs.unlinkSync(path.join(REGISTRY, id + '.json'));
+        }
+        catch {
+            /* already gone */
+        }
+        dropChat(gone);
+        lastChats = '';
+        pushChats();
+        return send(res, 200, { ok: true });
+    }
     scanRegistry();
     if (url.pathname === '/sessions')
         return send(res, 200, { chats: listChats() });
@@ -746,6 +789,7 @@ const server = http.createServer((req, res) => {
                     throw new Error('type');
                 fs.appendFileSync(c.ACTIONS, JSON.stringify({ ...a, at: Date.now() }) + '\n');
                 send(res, 200, { ok: true });
+                setTimeout(pushChats, 900); // the chat applies the click within about half a second
             }
             catch {
                 send(res, 400, { error: 'bad action' });

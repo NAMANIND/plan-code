@@ -136,6 +136,8 @@ test('a gate turned off stays off when a plan is proposed', async () => {
   expect(planNow().active).toBe(false)
   const text = await call('propose_plan', { goal: 'later', nodes: [{ path: 'c.js', change: 'new', intent: 'x', risk: 'low' }] })
   expect(text).toMatch(/gate is OFF/)
+  expect(text).toMatch(/no plan was stored/)
+  expect(planNow().nodes.some(n => n.path === 'c.js')).toBe(false)
   expect(planNow().active).toBe(false)
   expect(verdict(hook('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: path.join(project, 'zzz.js') } }))).toBe('allow')
   expect(await call('plancode', { action: 'status' })).toMatch(/off/)
@@ -144,6 +146,8 @@ test('a gate turned off stays off when a plan is proposed', async () => {
 test('plancode on turns it back on, and waiting times out cleanly', async () => {
   expect(await call('plancode', { action: 'on' })).toMatch(/Plan gate is on/)
   expect(planNow().active).toBe(true)
+  // a proposal made now is stored and waits for the user
+  expect(await call('propose_plan', { goal: 'again', nodes: [{ path: 'd.js', change: 'new', intent: 'x', risk: 'low' }] })).toMatch(/Still waiting/)
   const text = await call('wait_for_approval')
   expect(text).toMatch(/Still waiting/)
   expect(text).toMatch(/wait_for_approval again/)

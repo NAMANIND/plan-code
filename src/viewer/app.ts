@@ -920,7 +920,13 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
     g.className = 'btn gate ' + (S.active ? 'on' : 'off')
     g.setAttribute('aria-pressed', String(!!S.active))
     g.title = S.active ? 'Plan mode is on: edits to files outside the approved plan are blocked. Click to turn it off.' : 'Plan mode is off: Claude can edit any file. Click to turn it on.'
-    g.onclick = function () { post({ type: 'gate', active: !S.active }) }
+    g.onclick = function () {
+      // Instant: show the new state now; the chat confirms a moment later and the page follows whatever it says.
+      var turnOn = !S.active
+      var nodes = turnOn ? S.nodes : S.nodes.filter(function (n) { return n.phase !== 'proposed' })
+      onState(Object.assign({}, S, { active: turnOn, manualOff: !turnOn, nodes: nodes, violations: turnOn ? S.violations : [], goal: turnOn || nodes.length ? S.goal : '' }))
+      post({ type: 'gate', active: turnOn })
+    }
 
     var A = $('xacts'); A.innerHTML = ''
     var waiting = cs.filter(function (c) { return c.phase === 'proposed' && c.node })
@@ -990,6 +996,13 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
     S = Object.assign({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }, s)
     setProvider(S.provider)
     derive()
+    // New or changed files show in the explorer on their own: reload the tree shortly after the plan's files change.
+    var sig = S.nodes.map(function (n) { return n.path + ':' + n.phase }).join('|')
+    if (sig !== treeSig) {
+      var first = treeSig === ''
+      treeSig = sig
+      if (!first) { window.clearTimeout(treeTimer); treeTimer = window.setTimeout(refreshTree, 600) }
+    }
     // A new plan starts with every waiting file ticked again.
     if (S.goal !== prevGoal) { ui.sel = {}; prevGoal = S.goal }
     // Follow Claude to the file it starts writing, unless the person is in the middle of editing another one.
@@ -1071,6 +1084,9 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
   })()
 
   var wasDown = false
+  var treeSig = '', treeTimer = 0
+  function refreshTree() { api('/tree').then(function (r) { if (r && r.tree) { TREE = r.tree; render() } }).catch(function () {}) }
+  var CES: EventSource | null = null
   var ES: EventSource | null = null
   function connect() {
     if (ES) ES.close()
@@ -1082,6 +1098,14 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
       CHATSTATE = { working: !!d.working, since: d.since || 0 }
       renderPanel()
     })
+    // The chat list is pushed by the viewer the moment it changes; the slow poll below is only a safety net.
+    if (!CES) {
+      CES = new EventSource(withChat('/chats-events'))
+      CES.addEventListener('chats', function (e) {
+        var d = JSON.parse((e as MessageEvent).data)
+        if (d && d.chats) { CHATS = d.chats; if (!document.querySelector('.rmenu')) renderChats() }
+      })
+    }
     es.onerror = function () { ui.live = false; wasDown = true; renderChrome() }
     es.onopen = function () { if (wasDown) location.reload() } // the viewer came back (maybe updated): load its new page
   }
@@ -1147,9 +1171,72 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
         var row = el('button', 'chatrow' + (x.id === SID ? ' on' : '')); row.type = 'button'
         // The status dot belongs to the title line; the provider badge sits in the bottom-right corner of the row.
         var t = el('span', 'ct', ''); var tl = el('span', 'tl'); tl.appendChild(el('span', 'cd ' + chatDot(x)))
-        // Files waiting for approval: just the count, right beside the dot.
-        if (!x.ended && x.waiting) { var wb = el('span', 'badge'); wb.textContent = String(x.waiting); wb.title = x.waiting + (x.waiting === 1 ? ' file' : ' files') + ' to approve'; tl.appendChild(wb) }
-        var a = el('b', ''); a.textContent = x.title || x.name; tl.appendChild(a); t.appendChild(tl)
+        // Plan mode on: a green Plan tag at the end of the title line, with the waiting count inside it.
+        // Plan mode off: no tag and no number (what was waiting is dropped when it is switched off).
+        var line = (): void => {
+          var a2 = el('b', ''); a2.textContent = x.title || x.name; tl.appendChild(a2)
+          if (x.active && !x.ended) {
+            var tag = el('span', 'ptag', '<span class="pd"></span>Plan'); tag.title = 'Plan mode is on'
+            if (x.waiting) { var wb = el('span', 'badge'); wb.textContent = String(x.waiting); wb.title = x.waiting + (x.waiting === 1 ? ' file' : ' files') + ' to approve'; tag.appendChild(wb) }
+            tl.appendChild(tag)
+          }
+          {
+            // Every chat has the same three-dots menu: copy the resume command, then remove it from the list when that
+            // is possible (an ended chat leaves the history; an open chat with plan mode off has its leftover plan emptied).
+            var dots = el('span', 'rdots', '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>')
+            dots.setAttribute('role', 'button'); dots.setAttribute('tabindex', '0'); dots.title = 'Options'; dots.setAttribute('aria-label', 'Chat options')
+            dots.onclick = function (e) {
+              e.stopPropagation()
+              var old = row.querySelector('.rmenu')
+              p.querySelectorAll('.rmenu').forEach(function (m) { m.remove() })
+              if (old) return
+              var menu = el('div', 'rmenu')
+              var rm = el('button', 'rmitem', 'Remove from list') as HTMLButtonElement; rm.type = 'button'
+              rm.onclick = function (e2) {
+                e2.stopPropagation()
+                CHATS = CHATS.filter(function (c2: any) { return c2.id !== x.id }); renderChats() // instant
+                fetch('/remove?t=' + TOKEN + '&id=' + encodeURIComponent(x.id), { method: 'POST' }).catch(function () {}).then(function () {
+                  if (SID === x.id) { SID = ''; start() }
+                })
+              }
+              // Resume: copy the command that reopens this chat in Claude Code (the viewer cannot start a session itself).
+              var rs = el('button', 'rmitem rmplain', 'Copy resume command') as HTMLButtonElement; rs.type = 'button'
+              rs.onclick = function (e3) {
+                e3.stopPropagation()
+                var q = function (v: string): string { return "'" + v.replace(/'/g, "'\\''") + "'" }
+                var cmd = (x.folder ? 'cd ' + q(x.folder) + ' && ' : '') + 'claude --resume ' + String(x.id).replace(/^pc-/, '')
+                var done = function (): void { rs.textContent = 'Copied'; window.setTimeout(function () { menu.remove() }, 900) }
+                try { navigator.clipboard.writeText(cmd).then(done, function () { window.prompt('Copy this command:', cmd) }) } catch (err) { window.prompt('Copy this command:', cmd) }
+              }
+              menu.appendChild(rs)
+              if (x.ended) menu.appendChild(rm)
+              else if (x.active) {
+                var off = el('button', 'rmitem rmplain', 'Turn off plan mode') as HTMLButtonElement; off.type = 'button'
+                off.title = 'Plan mode off for this chat: nothing is blocked, and files still waiting for approval are dropped.'
+                off.onclick = function (e5) {
+                  e5.stopPropagation()
+                  x.active = false; x.waiting = 0; renderChats() // instant; the viewer's push confirms it
+                  fetch('/action?t=' + TOKEN + '&s=' + encodeURIComponent(x.id), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'gate', active: false }) }).catch(function () {}).then(function () { menu.remove() })
+                }
+                menu.appendChild(off)
+              }
+              else {
+                var cl = el('button', 'rmitem', 'Remove from list') as HTMLButtonElement; cl.type = 'button'
+                cl.title = 'Empties this chat\'s leftover plan so it leaves the list. Nothing outside Plan Code is touched.'
+                cl.onclick = function (e4) {
+                  e4.stopPropagation()
+                  CHATS = CHATS.filter(function (c2: any) { return c2.id !== x.id }); renderChats() // instant
+                  fetch('/action?t=' + TOKEN + '&s=' + encodeURIComponent(x.id), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'clearPlan' }) }).catch(function () {})
+                }
+                menu.appendChild(cl)
+              }
+              row.appendChild(menu)
+            }
+            tl.appendChild(dots)
+          }
+          t.appendChild(tl)
+        }
+        line()
         var g = el('small', ''); g.textContent = x.goal || 'No plan yet'; t.appendChild(g)
         var m = el('small', 'meta'); m.title = x.folder || ''
         // With a title as the name, the project folder moves down to this line.
@@ -1162,9 +1249,14 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
         p.appendChild(row)
       })
     }
-    group('Running now', CHATS.filter(function (x) { return !x.ended }), 'No chat is running.')
-    var past = CHATS.filter(function (x) { return x.ended })
-    if (past.length) group('Earlier · last 7 days · read-only', past, '')
+    // Running chats first (the Plan tag tells which have plan mode on); then chats that ended today; then the last 7 days.
+    var midnight = new Date(); midnight.setHours(0, 0, 0, 0)
+    var isToday = function (x: any): boolean { return !x.ended || x.last >= midnight.getTime() }
+    group('Running', CHATS.filter(function (x) { return !x.ended }), 'No chat is running.')
+    var today = CHATS.filter(function (x) { return x.ended && isToday(x) })
+    if (today.length) group('Today', today, '')
+    var past = CHATS.filter(function (x) { return x.ended && !isToday(x) })
+    if (past.length) group('Earlier · last 7 days', past, '')
   }
   function ago(t: number) {
     var s = Math.max(0, (Date.now() - t) / 1000)
@@ -1175,7 +1267,7 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
   }
   function chatDot(x: any) { return !x ? '' : x.ended ? 'cd-end' : x.waiting ? 'cd-wait' : x.running ? 'cd-run' : x.paused ? 'cd-wait' : '' }
   function pollChats() {
-    api('/sessions').then(function (d) { if (d && d.chats) { CHATS = d.chats; renderChats() } }).catch(function () {})
+    api('/sessions').then(function (d) { if (d && d.chats) { CHATS = d.chats; if (!document.querySelector('.rmenu')) renderChats() } }).catch(function () {})
   }
   // Hover opens the sidebar and moving away closes it after a moment. A click keeps it open (pinned) until the next
   // click on the button or anywhere outside; touch screens have no hover, so a tap pins it.
@@ -1218,6 +1310,6 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
       pollChats()
     })
   }
-  setInterval(pollChats, 3000)
+  setInterval(pollChats, 10000)
   start()
 })()

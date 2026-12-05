@@ -45,7 +45,7 @@ button:focus-visible,.row:focus-visible,.tab:focus-visible,input:focus-visible,s
 .chatsw span:not(.cd):not(.badge){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cd{width:7px;height:7px;border-radius:50%;background:var(--done);flex:none}
 .cd-wait{background:var(--mod)}.cd-run{background:var(--building)}
-.badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;box-sizing:border-box;font-size:10px;font-weight:600;line-height:1;padding:0 4px;border-radius:99px;background:var(--accent);color:var(--accent-ink);white-space:nowrap;flex:none}
+.badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;box-sizing:border-box;font-size:10px;font-weight:600;line-height:1;padding:0 4px;border-radius:99px;background:var(--new);color:var(--accent-ink);white-space:nowrap;flex:none}
 .pop.left{left:8px;right:auto;width:300px}
 /* The chat list: a sidebar down the left edge, under the top strip. Running chats first, then a week of earlier ones. */
 #chatpop.pop{position:fixed;left:0;top:35px;bottom:0;width:300px;max-width:88vw;border-radius:0 10px 10px 0;border-left:0;overflow:auto;padding:8px 8px 10px}
@@ -83,6 +83,19 @@ body.ended .gate,body.ended #xacts{pointer-events:none;opacity:.45}
 .chatrow{position:relative}
 .chatrow .tl{display:flex;align-items:center;gap:7px;min-width:0}
 .chatrow .tl b{min-width:0}
+.chatrow .ptag{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:500;padding:1px 4px 1px 7px;border-radius:99px;background:color-mix(in srgb,var(--new) 16%,transparent);color:var(--new)}
+.chatrow .ptag .pd{width:6px;height:6px;border-radius:50%;background:currentColor}
+.chatrow .ptag .badge{margin-left:0}
+.chatrow .rdots{margin-left:auto;flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;color:var(--mute);opacity:.55}
+.chatrow .ptag+.rdots{margin-left:2px}
+.chatrow:hover .rdots,.chatrow .rdots:focus-visible,.chatrow .rdots:focus{opacity:1}
+.chatrow .rdots:hover{background:var(--hover);color:var(--ink)}
+@media(hover:none){.chatrow .rdots{opacity:1}}
+.chatrow .rmenu{position:absolute;right:8px;top:30px;z-index:5;background:var(--win);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.18);padding:4px}
+.chatrow .rmitem{display:block;border:0;background:transparent;color:var(--del);font-size:12px;padding:6px 10px;border-radius:5px;cursor:pointer;white-space:nowrap}
+.chatrow .rmnote{font-size:11px;color:var(--mute);padding:6px 10px;white-space:nowrap}
+.chatrow .rmplain{color:var(--ink)}
+.chatrow .rmitem:hover{background:var(--hover)}
 .chatrow .pcorner{position:absolute;right:8px;bottom:6px;display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--mute)}
 .chatrow .pcorner .pbadge{margin:0}
 .chatrow .ct{display:flex;flex-direction:column;min-width:0;flex:1}

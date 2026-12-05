@@ -240,6 +240,9 @@ export function applyAction(s: Plan, a: Action): { state: Plan; prompt?: string 
       return { state: { ...s, violations: s.violations.filter(x => x.id !== a.id) } }
     case 'gate':
       return { state: a.active ? { ...s, active: true, manualOff: false } : { ...dropWaiting(s), active: false, manualOff: true } }
+    case 'clearPlan':
+      // The person empties a chat's plan from the list. Plan mode is left as it is.
+      return { state: { ...s, nodes: [], violations: [], goal: '', run: undefined } }
     case 'build': {
       const paths = (a.paths ?? []).filter(p => s.nodes.some(n => n.path === p && (n.phase === 'approved' || n.phase === 'building')))
       if (paths.length === 0) return { state: s }

@@ -349,3 +349,13 @@ test('switching plan mode off drops what was waiting for approval and keeps the 
   const same = { ...p, nodes: [node('c.ts', 'done')], violations: [] }
   expect(dropWaiting(same)).toBe(same)
 })
+
+test('clearPlan empties the files, goal and blocked edits, and leaves plan mode alone', () => {
+  const p: Plan = { ...plan(), active: false, manualOff: true, goal: 'g', violations: [{ id: 'v', path: 'x.ts' }], nodes: [node('c.ts', 'done'), node('b.ts', 'approved')] }
+  const r = applyAction(p, { type: 'clearPlan' }).state
+  expect(r.nodes.length).toBe(0)
+  expect(r.goal).toBe('')
+  expect(r.violations.length).toBe(0)
+  expect(r.active).toBe(false)
+  expect(r.manualOff).toBe(true)
+})

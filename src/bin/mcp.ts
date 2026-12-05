@@ -235,6 +235,8 @@ async function proposePlan(args: Args): Promise<string> {
   const goal = clip(args.goal, 300)
   const raw: any[] = Array.isArray(args.nodes) ? args.nodes.slice(0, 80) : []
   if (!goal || raw.length === 0) throw new Error('propose_plan needs a goal and at least one node')
+  // Plan mode off (the user switched it off): nothing is enforced, so nothing is stored or shown for approval.
+  if (loadPlan(chat.dir).manualOff) return 'The gate is OFF (the user turned plan mode off), so nothing is blocked, no plan was stored and no approval is needed. Carry on with the work; do not turn it back on.'
   // The tool checks the plan: path rules can only raise a risk, and the repo is searched for duplicates.
   const files = repoFiles(chat.cwd)
   let searches = 0
