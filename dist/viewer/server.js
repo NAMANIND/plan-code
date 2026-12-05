@@ -747,7 +747,7 @@ setInterval(scanRegistry, 2000).unref();
 let tries = 0;
 const up = () => {
     const { port } = server.address();
-    console.log(`PLAN_GATE_VIEWER http://127.0.0.1:${port}/`);
+    console.log(`PLAN_GATE_VIEWER http://localhost:${port}/`);
     for (const c of sessions.values())
         snapshot(c, readState(c));
 };
@@ -761,3 +761,11 @@ server.on('error', (err) => {
 });
 server.once('listening', up);
 server.listen(PORT, '127.0.0.1');
+// "localhost" can resolve to ::1 first, so answer there too. Same handler, same token; if IPv6 is off, skip it quietly.
+server.once('listening', () => {
+    const v6 = http.createServer();
+    for (const l of server.listeners('request'))
+        v6.on('request', l);
+    v6.on('error', () => { });
+    v6.listen(PORT, '::1');
+});

@@ -978,13 +978,30 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
       SET.autosave = !SET.autosave; keepSettings(); applySettings()
       Object.keys(EDIT).forEach(function (rel) { if (SET.autosave) scheduleAutosave(rel); else window.clearTimeout(ASAVE[rel]) })
     }
-    $('quit').onclick = function () {
-      if (!confirm('Quit Plan Code? The gate is turned off in every chat and this viewer stops.')) return
-      fetch('/quit?t=' + TOKEN, { method: 'POST', headers: { 'x-plan-code': 'quit' } }).catch(function () {}).then(function () {
-        var d = el('div', 'stopped', 'Plan Code stopped.<br>The gate is off in every chat. Run /plancode to start it again.')
-        document.body.appendChild(d)
-      })
+    // An in-page dialog, not the browser's own popup.
+    function askQuit(): void {
+      var back = el('div', 'dlgback')
+      var box = el('div', 'dlg', '<h3>Quit Plan Code?</h3><p>The gate is turned off in every chat and this viewer stops. Run /plancode to start it again.</p>')
+      var row = el('div', 'dlgrow')
+      var no = el('button', 'btn', 'Cancel') as HTMLButtonElement
+      var yes = el('button', 'btn quit', 'Quit') as HTMLButtonElement
+      no.type = yes.type = 'button'
+      function close(): void { back.remove(); document.removeEventListener('keydown', onKey) }
+      function onKey(e: KeyboardEvent): void { if (e.key === 'Escape') close() }
+      no.onclick = close
+      back.onclick = function (e) { if (e.target === back) close() }
+      yes.onclick = function () {
+        close()
+        fetch('/quit?t=' + TOKEN, { method: 'POST', headers: { 'x-plan-code': 'quit' } }).catch(function () {}).then(function () {
+          document.body.appendChild(el('div', 'stopped', 'Plan Code stopped.<br>The gate is off in every chat. Run /plancode to start it again.'))
+        })
+      }
+      row.appendChild(no); row.appendChild(yes); box.appendChild(row); back.appendChild(box)
+      document.addEventListener('keydown', onKey)
+      document.body.appendChild(back)
+      no.focus()
     }
+    $('quit').onclick = function () { askQuit() }
     $('sbtog').onclick = function () {
       // On a phone this button opens the chat sheet; on a wide screen it hides or shows the side panel.
       if (phoneQuery.matches) return setSheet(!document.body.classList.contains('sheet-open'))

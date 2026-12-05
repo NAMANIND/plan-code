@@ -25,7 +25,7 @@ AI agents edit fast and explain later. Plan Code flips the order. The agent prop
 - **Plan first.** See the whole file tree and the reason for each file before any edit.
 - **Real enforcement.** A hook blocks edits to files outside the approved plan. It is a gate, not a suggestion.
 - **Live build view.** While the agent works, the viewer shows the real file, what changed, and why.
-- **Local and private.** Everything runs on `127.0.0.1` with a per-run token. No account, no cloud, no dependencies.
+- **Local and private.** Everything runs on `localhost` with a per-run token. No account, no cloud, no dependencies.
 
 ## Quick start
 
@@ -68,7 +68,7 @@ Or add it to your host's MCP config by hand:
 }
 ```
 
-This gives the agent `propose_plan`, `wait_for_approval` and the other plan tools, and starts the viewer at **http://127.0.0.1:1234/**. An MCP server alone cannot block an edit, so on its own the plan is a request the agent follows. For a hard gate, add the hooks below.
+This gives the agent `propose_plan`, `wait_for_approval` and the other plan tools, and starts the viewer at **http://localhost:1234/**. An MCP server alone cannot block an edit, so on its own the plan is a request the agent follows. For a hard gate, add the hooks below.
 
 ### Or by hand: as a Claude Code plugin (MCP server + hooks + `/plancode`)
 

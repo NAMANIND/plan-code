@@ -131,7 +131,7 @@ const ping = (): Promise<boolean> =>
   })
 async function ensureViewer(chat: Chat | null): Promise<void> {
   if (!chat || process.env.PLAN_CODE_NO_VIEWER) return // the tests run without a viewer
-  const link = `http://127.0.0.1:${VIEWER_PORT}/?s=${chat.id}`
+  const link = `http://localhost:${VIEWER_PORT}/?s=${chat.id}`
   if (!(await ping())) {
     if (Date.now() - viewerTried < 15000) return
     viewerTried = Date.now()
@@ -318,7 +318,7 @@ async function plancode(args: Args): Promise<string> {
   if (action !== 'status') await updatePlan(chat, s => ({ ...s, active: action === 'on', manualOff: action === 'off' }))
   const s = loadPlan(chat.dir)
   if (action === 'on') await ensureViewer(chat)
-  const link = loadPlan(chat.dir).viewerUrl || `http://127.0.0.1:${VIEWER_PORT}/?s=${chat.id}`
+  const link = loadPlan(chat.dir).viewerUrl || `http://localhost:${VIEWER_PORT}/?s=${chat.id}`
   const elicit = ` Elicitation (native approval cards): ${clientElicits ? 'supported' : 'not supported'} by this client.`
   if (!s.active) return 'Plan gate is off.' + elicit
   return `Plan gate is on. Edits are blocked until the user approves files. Viewer: ${link}` + elicit

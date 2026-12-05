@@ -167,6 +167,10 @@ body.ended .gate,body.ended #xacts{pointer-events:none;opacity:.45}
 .btn.gate .gs{display:none}
 .btn.quit{width:100%;border-color:var(--del);color:var(--del);text-align:center}
 .qhint{display:block;color:var(--mute);font-size:11px;line-height:1.35;margin-top:6px}
+.dlgback{position:fixed;inset:0;z-index:98;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
+.dlg{background:var(--win);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 36px rgba(0,0,0,.28);padding:18px;width:min(340px,86vw)}
+.dlg h3{margin:0 0 6px;font-size:14px}.dlg p{margin:0 0 14px;font-size:12.5px;line-height:1.45;color:var(--mute)}
+.dlgrow{display:flex;gap:8px;justify-content:flex-end}.dlgrow .btn.quit{width:auto;padding:4px 14px}
 .stopped{position:fixed;inset:0;z-index:99;background:var(--win);color:var(--ink);display:flex;align-items:center;justify-content:center;text-align:center;font-size:15px;line-height:1.6}
 .seg button{display:flex;align-items:center;padding:3px 8px}
 .seg svg{width:13px;height:13px}
