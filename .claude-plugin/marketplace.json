@@ -1,0 +1,6 @@
+{
+  "name": "plan-code",
+  "description": "Review the file-tree plan before an AI agent writes code: approve files, block unplanned edits, watch the build live.",
+  "owner": { "name": "Plan Code contributors" },
+  "plugins": [{ "name": "plan-code", "source": "./", "description": "Local MCP server plus hooks and a local viewer." }]
+}

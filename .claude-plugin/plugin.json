@@ -1,0 +1,7 @@
+{
+  "name": "plan-code",
+  "version": "0.1.0",
+  "description": "Review the file-tree plan before an AI agent writes code: approve files, block unplanned edits, watch the build live. Local MCP server plus hooks, no dependencies.",
+  "author": { "name": "NAMANIND", "url": "https://github.com/NAMANIND" },
+  "license": "MIT"
+}

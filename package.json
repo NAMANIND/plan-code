@@ -1,0 +1,11 @@
+{
+  "name": "plan-code",
+  "version": "0.1.0",
+  "description": "Review the file-tree plan before an AI agent writes code. Local MCP server plus hooks and a local viewer.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
