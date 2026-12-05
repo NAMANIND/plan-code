@@ -26,13 +26,43 @@ export function claudeCall(tool, input = {}) {
 }
 // Only files inside the project folder are gated. Unknown folder: gate everything.
 const inProject = (cwd, file) => cwd === '' || file.startsWith(cwd.replace(/\/$/, '') + '/');
+// A plain `rm`, `mv` or `cp` on files the plan approves: the one shell file change the gate lets through, because the
+// edit tools cannot delete or rename. Strict on purpose: one simple command (no chaining, quotes, globs, redirects or
+// substitution), only -f/-i/-v flags, and every path inside the project and approved (cp: the destination).
+// Returns the plan with those files marked building, or null when the command is not that.
+function planFileOp(command, plan, cwd) {
+    const cmd = command.trim();
+    if (!cmd || plan.run === 'paused' || /[;&|<>`$()'"\\*?[\]{}~!#\n]/.test(cmd))
+        return null;
+    const [verb, ...rest] = cmd.split(/\s+/);
+    if (verb !== 'rm' && verb !== 'mv' && verb !== 'cp')
+        return null;
+    if (rest.some(t => t.startsWith('-') && !/^-[fiv]+$/.test(t)))
+        return null;
+    const args = rest.filter(t => !t.startsWith('-'));
+    if (args.length < (verb === 'rm' ? 1 : 2))
+        return null;
+    const abs = args.map(a => (path.isAbsolute(a) ? a : path.resolve(cwd || '/', a)));
+    if (!abs.every(f => inProject(cwd, f)))
+        return null;
+    // rm and mv change every path named; cp changes only its destination.
+    const changed = verb === 'cp' ? [abs[abs.length - 1]] : abs;
+    const nodes = changed.map(f => findNode(plan, f));
+    if (!nodes.every(n => n && (n.phase === 'approved' || n.phase === 'building')))
+        return null;
+    return { ...plan, nodes: plan.nodes.map(n => (changed.some(f => sameFile(n.path, f)) ? { ...n, phase: 'building' } : n)) };
+}
 // -> { decision: 'allow' | 'deny', reason?, plan }. `plan` is the same object when nothing changed.
 export function check(call, plan, cwd, callId = '') {
     if (!plan.active)
         return { decision: 'allow', plan };
     if (call.kind === 'shell') {
-        if (SHELL_WRITE.test(call.command ?? '') || SHELL_MUTATE.test(call.command ?? '')) {
-            return { decision: 'deny', plan, reason: 'plan-code: while a plan is active, change files with the edit tools so the plan gate can check them (best-effort shell guard). If you need this command, ask the user.' };
+        const cmd = call.command ?? '';
+        if (SHELL_WRITE.test(cmd) || SHELL_MUTATE.test(cmd)) {
+            const ok = SHELL_WRITE.test(cmd) ? null : planFileOp(cmd, plan, cwd);
+            if (ok)
+                return { decision: 'allow', plan: ok };
+            return { decision: 'deny', plan, reason: 'plan-code: while a plan is active, change files with the edit tools so the plan gate can check them (best-effort shell guard). rm, mv and cp are allowed only as one plain command on files approved in the plan. If you need this command, ask the user.' };
         }
         return { decision: 'allow', plan };
     }

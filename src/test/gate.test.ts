@@ -87,6 +87,16 @@ test('shell guard: file-changing commands and interpreter writes are blocked, re
   for (const o of ok) expect(sh(o)).toBe('allow')
 })
 
+test('shell guard: a plain rm, mv or cp is allowed only on files the plan approves', () => {
+  const sh = (command: string, p: Plan = plan()) => check({ kind: 'shell', command }, p, CWD)
+  // a.ts is approved, c.ts is being built, b.ts is only proposed
+  for (const ok of [`rm ${CWD}/a.ts`, 'rm a.ts', 'rm -f a.ts', 'rm a.ts c.ts', 'mv a.ts c.ts', 'cp b.ts a.ts']) expect(sh(ok).decision).toBe('allow')
+  expect(sh('rm a.ts').plan.nodes[0].phase).toBe('building')
+  for (const bad of ['rm b.ts', 'rm a.ts b.ts', 'mv a.ts b.ts', 'cp a.ts b.ts', 'rm -rf a.ts', 'rm -r a.ts', 'rm a.ts && ls', 'rm "a.ts"', 'rm *.ts', 'rm a.ts > log', 'rm $(echo a.ts)', 'rm ../outside.ts', 'rm', 'mv a.ts', 'rm missing.ts']) expect(sh(bad).decision).toBe('deny')
+  expect(sh('rm a.ts', plan({ run: 'paused' })).decision).toBe('deny')
+  expect(sh('rm a.ts', plan({ active: false })).decision).toBe('allow')
+})
+
 test('Claude Code tool calls become gate calls', () => {
   expect(claudeCall('Edit', { file_path: '/p/a.ts' })).toEqual({ kind: 'edit', files: ['/p/a.ts'] })
   expect(claudeCall('Write', { file_path: '/p/a.ts' }).kind).toBe('edit')
