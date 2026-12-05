@@ -360,15 +360,15 @@ async function plancode(args) {
     return `Plan gate is on. Edits are blocked until the user approves files. Viewer: ${link}` + elicit;
 }
 const HANDLERS = { propose_plan: proposePlan, wait_for_approval: waitForApproval, plan_note: planNote, plan_changed: planChanged, plan_reply: planReply, plancode };
-// The server's own description for the host. `icons` is how a host learns the logo (assets/logo.svg, built in as a data
-// URI so it works offline); a host that does not show server icons just ignores the extra fields.
-const LOGO_B64 = 'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAgMTIwIiB3aWR0aD0iMTIwIiBoZWlnaHQ9IjEyMCI+PHJlY3Qgd2lkdGg9IjEyMCIgaGVpZ2h0PSIxMjAiIHJ4PSIyNiIgZmlsbD0iI0MxNUYzQyIvPjxjaXJjbGUgY3g9IjYwIiBjeT0iMzQiIHI9IjkiIGZpbGw9IiNGQUY5RjUiLz48cGF0aCBkPSJNNjAgNDNWNTZNNjAgNTZIMzRWNzBNNjAgNTZIODZWNzAiIHN0cm9rZT0iI0ZBRjlGNSIgc3Ryb2tlLXdpZHRoPSI1IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSIzNCIgY3k9IjgyIiByPSIxMCIgZmlsbD0iI0ZBRjlGNSIvPjxjaXJjbGUgY3g9Ijg2IiBjeT0iODIiIHI9IjEyIiBmaWxsPSIjMkIyOTI2Ii8+PHBhdGggZD0iTTgwIDgybDQgNCA4LTkiIHN0cm9rZT0iI0ZBRjlGNSIgc3Ryb2tlLXdpZHRoPSIzLjUiIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPgo=';
+// The server's own description for the host. `icons` is how a host learns the logo: the public copy of assets/logo.svg
+// in the repo. It needs the repo to stay public (and the host to be online); a host that does not show server icons
+// just ignores the extra fields.
 const SERVER_INFO = {
     name: 'plan-code',
     title: 'Plan Code',
     version: '0.1.0',
     websiteUrl: 'https://github.com/NAMANIND/plan-code',
-    icons: [{ src: `data:image/svg+xml;base64,${LOGO_B64}`, mimeType: 'image/svg+xml', sizes: ['any'] }],
+    icons: [{ src: 'https://raw.githubusercontent.com/NAMANIND/plan-code/main/assets/logo.svg', mimeType: 'image/svg+xml', sizes: ['any'] }],
 };
 // ---- JSON-RPC over stdio, one message per line ----
 let clientElicits = false; // whether the host can show a native form for a server's question (MCP elicitation)

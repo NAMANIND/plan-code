@@ -78,11 +78,11 @@ This gives the agent `propose_plan`, `wait_for_approval` and the other plan tool
   "title": "Plan Code",
   "version": "0.1.0",
   "websiteUrl": "https://github.com/NAMANIND/plan-code",
-  "icons": [{ "src": "data:image/svg+xml;base64,…", "mimeType": "image/svg+xml", "sizes": ["any"] }]
+  "icons": [{ "src": "https://raw.githubusercontent.com/NAMANIND/plan-code/main/assets/logo.svg", "mimeType": "image/svg+xml", "sizes": ["any"] }]
 }
 ```
 
-The logo is [`assets/logo.svg`](assets/logo.svg), built into the server as a data URI so it works offline.
+The logo is [`assets/logo.svg`](assets/logo.svg), loaded by the host from this public repo. That needs the host to be online and the repo to stay public; if the link can't be loaded, the host just shows no icon.
 
 ### Or by hand: as a Claude Code plugin (MCP server + hooks + `/plancode`)
 
