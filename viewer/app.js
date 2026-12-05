@@ -1,4 +1,4 @@
-// Plan Gate viewer page. Plain browser JS, no build step.
+// Plan Code viewer page. Plain browser JS, no build step.
 // Data: GET /state, /tree, /file, /diff, /chat (+ live /events). Clicks go out as POST /action; edits as POST /save.
 (function () {
   var TOKEN = document.querySelector('meta[name="pg-token"]').content
@@ -20,11 +20,16 @@
   var SET = { theme: 'light', autosave: true, chatOpen: true }
   try {
     var rawSet = JSON.parse(localStorage.getItem(SKEY) || '{}')
+    try { var srv = JSON.parse(document.querySelector('meta[name="pg-settings"]').content); for (var sk in srv) rawSet[sk] = srv[sk] } catch (e) { /* no saved settings on disk yet */ }
     if (rawSet.theme === 'light' || rawSet.theme === 'dark' || rawSet.theme === 'system') SET.theme = rawSet.theme
     if (typeof rawSet.autosave === 'boolean') SET.autosave = rawSet.autosave
     if (typeof rawSet.chatOpen === 'boolean') SET.chatOpen = rawSet.chatOpen
   } catch (e) { /* no storage or a broken entry: the defaults stand */ }
-  function keepSettings() { try { localStorage.setItem(SKEY, JSON.stringify(SET)) } catch (e) { /* private window: not kept */ } }
+  function keepSettings() {
+    try { localStorage.setItem(SKEY, JSON.stringify(SET)) } catch (e) { /* private window: not kept */ }
+    // Also kept on disk by the viewer, so the choice survives a cleared browser or a different address.
+    try { fetch('/settings?t=' + TOKEN, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(SET) }).catch(function () {}) } catch (e) { /* the browser copy still stands */ }
+  }
   var darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
   function applyTheme() {
     document.documentElement.dataset.theme = SET.theme === 'system' ? (darkQuery.matches ? 'dark' : 'light') : SET.theme
@@ -594,7 +599,7 @@
   }
 
   // ---- tool use folds into quiet rows, like the Claude app: "Edited 2 files, ran 1 command" opens on click ----
-  var TV = { edit: ['Edited', 'file', 'files'], write: ['Wrote', 'file', 'files'], read: ['Read', 'file', 'files'], run: ['Ran', 'command', 'commands'], plan: ['Plan Gate:', 'step', 'steps'], other: ['Used', 'tool', 'tools'] }
+  var TV = { edit: ['Edited', 'file', 'files'], write: ['Wrote', 'file', 'files'], read: ['Read', 'file', 'files'], run: ['Ran', 'command', 'commands'], plan: ['Plan Code:', 'step', 'steps'], other: ['Used', 'tool', 'tools'] }
   function toolSummary(group) {
     var n = {}
     group.forEach(function (g) { var v = TV[g.verb] ? g.verb : 'other'; n[v] = (n[v] || 0) + 1 })
@@ -766,7 +771,7 @@
         th.appendChild(toolGroup(group, start))
       } else if (m.role === 'user') {
         var fromPlan = /^\[plan-gate\]\s*/.test(m.text)
-        if (fromPlan) th.appendChild(el('div', 'usrc', 'Sent by Plan Gate'))
+        if (fromPlan) th.appendChild(el('div', 'usrc', 'Sent by Plan Code'))
         var u = el('div', 'umsg'); u.textContent = fromPlan ? m.text.replace(/^\[plan-gate\]\s*/, '') : m.text; th.appendChild(u)
         mi++
       } else { th.appendChild(el('div', 'amsg', md(m.text))); mi++ }
@@ -810,9 +815,9 @@
     $('gsub').textContent = S.ended ? 'Earlier chat · read-only' : cs.length ? cs.length + ' files' : ''
     $('repo').textContent = REPO || 'Explorer'
     var g = $('gate')
-    g.textContent = S.active ? 'Gate on' : 'Gate off'
     g.className = 'btn gate ' + (S.active ? 'on' : 'off')
-    g.title = S.active ? 'Edits to files outside the approved plan are blocked. Click to turn the gate off.' : 'The gate is off: Claude can edit any file. Click to turn it on.'
+    g.setAttribute('aria-pressed', String(!!S.active))
+    g.title = S.active ? 'Plan mode is on: edits to files outside the approved plan are blocked. Click to turn it off.' : 'Plan mode is off: Claude can edit any file. Click to turn it on.'
     g.onclick = function () { post({ type: 'gate', active: !S.active }) }
 
     var A = $('xacts'); A.innerHTML = ''
@@ -867,7 +872,7 @@
 
     $('vt').setAttribute('aria-pressed', ui.view === 'tree'); $('vl').setAttribute('aria-pressed', ui.view === 'diff')
     $('status').innerHTML = '<span><b>' + cnt.done + '/' + cs.length + '</b> written</span>' + (cnt.proposed ? '<span><b>' + cnt.proposed + '</b> to approve</span>' : '') +
-      (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + '<span>' + (ui.live ? 'live' : 'disconnected') + '</span>'
+      (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + (ui.live ? '' : '<span class="warn" title="The viewer stopped or the connection dropped. Run /plancode to start it again.">disconnected</span>')
   }
   $('vt').onclick = function () { ui.view = 'tree'; render() }
   $('vl').onclick = function () {
@@ -922,6 +927,13 @@
     $('autosw').onclick = function () {
       SET.autosave = !SET.autosave; keepSettings(); applySettings()
       Object.keys(EDIT).forEach(function (rel) { if (SET.autosave) scheduleAutosave(rel); else clearTimeout(ASAVE[rel]) })
+    }
+    $('quit').onclick = function () {
+      if (!confirm('Quit Plan Code? The gate is turned off in every chat and this viewer stops.')) return
+      fetch('/quit?t=' + TOKEN, { method: 'POST', headers: { 'x-plan-code': 'quit' } }).catch(function () {}).then(function () {
+        var d = el('div', 'stopped', 'Plan Code stopped.<br>The gate is off in every chat. Run /plancode to start it again.')
+        document.body.appendChild(d)
+      })
     }
     $('sbtog').onclick = function () {
       // On a phone this button opens the chat sheet; on a wide screen it hides or shows the side panel.
@@ -1000,6 +1012,10 @@
     var others = CHATS.filter(function (x) { return x.id !== SID && !x.ended && x.waiting > 0 }).length
     if (others) b.appendChild(el('span', 'badge', String(others)))
     p.innerHTML = ''
+    var cx = el('button', 'chatx'); cx.type = 'button'; cx.title = 'Close'; cx.setAttribute('aria-label', 'Close chats')
+    cx.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
+    cx.onclick = function (e) { e.stopPropagation(); chatPinned = false; chatOpen(false) }
+    p.appendChild(cx)
     function group(title, list, empty) {
       p.appendChild(el('h4', '', title))
       if (!list.length) { p.appendChild(el('div', 'chatnone', empty)); return }

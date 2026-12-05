@@ -104,6 +104,28 @@ export function writeEntry(chat, goal, seen = Date.now()) {
   }
 }
 
+// Turn the gate off in every chat listed in the registry: each chat's own server applies the click on its next beat.
+export function gateOffEverywhere(reg) {
+  let n = 0
+  let names = []
+  try {
+    names = fs.readdirSync(reg).filter(f => f.endsWith('.json'))
+  } catch {
+    return 0
+  }
+  for (const f of names) {
+    try {
+      const e = JSON.parse(fs.readFileSync(path.join(reg, f), 'utf8'))
+      if (typeof e.dir !== 'string' || !path.basename(e.dir).startsWith('plan-gate-') || !fs.existsSync(e.dir)) continue
+      fs.appendFileSync(path.join(e.dir, 'actions.jsonl'), JSON.stringify({ type: 'gate', active: false, at: Date.now() }) + '\n', { mode: 0o600 })
+      n++
+    } catch {
+      /* not a chat we can reach */
+    }
+  }
+  return n
+}
+
 // ---- messages for the agent, from the viewer ----
 export async function pushInbox(chat, prompts) {
   if (!prompts.length) return

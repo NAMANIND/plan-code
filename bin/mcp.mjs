@@ -3,7 +3,7 @@
 // viewer running. It also holds the approval loop: propose_plan waits for the person's click, so the agent carries on
 // in the same turn instead of stopping.
 //
-// Tools: propose_plan, wait_for_approval, plan_note, plan_changed, plan_reply, plangate.
+// Tools: propose_plan, wait_for_approval, plan_note, plan_changed, plan_reply, plancode.
 // The hook script (bin/hook.mjs) is the gate; this server is the conversation with the viewer.
 import http from 'node:http'
 import path from 'node:path'
@@ -12,14 +12,14 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { VIEWER_PORT, approvedPaths, markChanged, mergePlan, sameFile } from '../core/state.mjs'
 import { maxRisk, riskFloor, similarFiles, symbolsIn, repoFiles, definedAt } from '../core/hints.mjs'
-import { applyPending, chatPaths, drainInbox, initChat, inboxSize, loadPlan, mirrorChat, readMeta, readPid, updatePlan, writeEntry } from '../core/store.mjs'
+import { applyPending, chatPaths, gateOffEverywhere, drainInbox, initChat, inboxSize, loadPlan, mirrorChat, readMeta, readPid, updatePlan, writeEntry } from '../core/store.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const VIEWER = path.join(here, '..', 'viewer', 'server.mjs')
 const WAIT_MS = Number(process.env.PLAN_CODE_WAIT_MS) || 90_000
 
 const GUIDE =
-  'Plan gate: when the user runs /plangate or asks to plan, do NOT edit files first. Call propose_plan with every file you intend to create, modify or delete (path, change, intent = why this file and why here, risk, reuse = closest existing code and why you are not reusing it, signatures = public contracts, dependsOn = paths of other files in this plan that must be written before this one, if any). The user reviews and approves nodes in the viewer; propose_plan waits for their answer and tells you which files are approved. If it says "still waiting", call wait_for_approval again; do not edit and do not stop. Revise with propose_plan again if they push back. While a plan is active you may only Edit/Write approved files; before editing one, call plan_note with a one-line why. A denied edit means you must ask the user, not work around it. When a message starts with [plan-code] Question, answer briefly in chat and also call plan_reply with the same answer. After you finish writing a file, call plan_changed with one or two plain sentences on what you changed in it.'
+  'Plan gate: when the user runs /plancode or asks to plan, do NOT edit files first. Call propose_plan with every file you intend to create, modify or delete (path, change, intent = why this file and why here, risk, reuse = closest existing code and why you are not reusing it, signatures = public contracts, dependsOn = paths of other files in this plan that must be written before this one, if any). The user reviews and approves nodes in the viewer; propose_plan waits for their answer and tells you which files are approved. If it says "still waiting", call wait_for_approval again; do not edit and do not stop. Revise with propose_plan again if they push back. While a plan is active you may only Edit/Write approved files; before editing one, call plan_note with a one-line why. A denied edit means you must ask the user, not work around it. When a message starts with [plan-code] Question, answer briefly in chat and also call plan_reply with the same answer. After you finish writing a file, call plan_changed with one or two plain sentences on what you changed in it.'
 
 const nodeSchema = {
   type: 'object',
@@ -61,9 +61,9 @@ const TOOLS = [
     inputSchema: { type: 'object', required: ['text'], properties: { text: { type: 'string' } } },
   },
   {
-    name: 'plangate',
-    description: 'Turn the plan gate on or off for this chat, or ask whether it is on. Used by the /plangate command.',
-    inputSchema: { type: 'object', properties: { action: { enum: ['on', 'off', 'status'] } } },
+    name: 'plancode',
+    description: 'Turn the plan gate on or off for this chat, ask whether it is on, or quit: gate off in every chat and the viewer stopped. Used by the /plancode command.',
+    inputSchema: { type: 'object', properties: { action: { enum: ['on', 'off', 'status', 'quit'] } } },
   },
 ]
 
@@ -276,25 +276,47 @@ async function planReply(args) {
   await updatePlan(chat, s => ({ ...s, qa: [...s.qa, { role: 'claude', text: clip(args.text, 2000) }].slice(-100) }))
   return 'posted to the viewer'
 }
-async function plangate(args) {
+const quitViewer = () =>
+  new Promise(resolve => {
+    const req = http.request({ host: '127.0.0.1', port: VIEWER_PORT, path: '/quit', method: 'POST', headers: { 'x-plan-code': 'quit' }, timeout: 1500 }, res => {
+      res.resume()
+      res.on('end', () => resolve(true))
+    })
+    req.on('error', () => resolve(false))
+    req.on('timeout', () => {
+      req.destroy()
+      resolve(false)
+    })
+    req.end()
+  })
+async function plancode(args) {
   const chat = chatFor(args)
+  if (args.action === 'quit') {
+    const n = gateOffEverywhere(chat.reg)
+    await updatePlan(chat, s => ({ ...s, active: false, manualOff: true }))
+    const stopped = await quitViewer()
+    return `Plan Code quit. Gate off in ${n} chat${n === 1 ? '' : 's'}; viewer ${stopped ? `stopped (port ${VIEWER_PORT} is free)` : 'was not running'}. /plancode turns it on again.`
+  }
   const action = args.action === 'on' || args.action === 'off' ? args.action : 'status'
   if (action !== 'status') await updatePlan(chat, s => ({ ...s, active: action === 'on', manualOff: action === 'off' }))
   const s = loadPlan(chat.dir)
   if (action === 'on') await ensureViewer(chat)
   const link = loadPlan(chat.dir).viewerUrl || `http://127.0.0.1:${VIEWER_PORT}/?s=${chat.id}`
-  if (!s.active) return 'Plan gate is off.'
-  return `Plan gate is on. Edits are blocked until the user approves files. Viewer: ${link}`
+  const elicit = ` Elicitation (native approval cards): ${clientElicits ? 'supported' : 'not supported'} by this client.`
+  if (!s.active) return 'Plan gate is off.' + elicit
+  return `Plan gate is on. Edits are blocked until the user approves files. Viewer: ${link}` + elicit
 }
-const HANDLERS = { propose_plan: proposePlan, wait_for_approval: waitForApproval, plan_note: planNote, plan_changed: planChanged, plan_reply: planReply, plangate }
+const HANDLERS = { propose_plan: proposePlan, wait_for_approval: waitForApproval, plan_note: planNote, plan_changed: planChanged, plan_reply: planReply, plancode }
 
 // ---- JSON-RPC over stdio, one message per line ----
+let clientElicits = false // whether the host can show a native form for a server's question (MCP elicitation)
 const send = m => process.stdout.write(JSON.stringify(m) + '\n')
 async function handle(msg) {
   const { id, method, params } = msg
   if (id === undefined) return // a notification, such as notifications/initialized
   try {
     if (method === 'initialize') {
+      clientElicits = !!params?.capabilities?.elicitation
       return send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'plan-code', version: '0.1.0' } } })
     }
     if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} })

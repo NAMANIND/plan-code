@@ -2,3 +2,7 @@
 *.log
 *~
 *.swp
+
+# Claude Code local files: never commit
+.claude/
+CLAUDE.local.md

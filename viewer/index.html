@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="pg-token" content="__TOKEN__">
-<title>Plan Gate</title>
+<meta name="pg-settings" content="__SETTINGS__">
+<title>Plan Code</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/favicon.svg">
 <style>
@@ -49,6 +50,9 @@ button:focus-visible,.row:focus-visible,.tab:focus-visible,input:focus-visible,s
 /* The chat list: a sidebar down the left edge, under the top strip. Running chats first, then a week of earlier ones. */
 #chatpop.pop{position:fixed;left:0;top:35px;bottom:0;width:300px;max-width:88vw;border-radius:0 10px 10px 0;border-left:0;overflow:auto;padding:10px 8px}
 #chatpop h4{padding:0 8px;margin-top:4px}
+.chatx{position:absolute;top:8px;right:8px;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;background:transparent;color:var(--mute);border-radius:6px;cursor:pointer;padding:0}
+.chatx:hover{background:var(--hover);color:var(--ink)}
+.chatx svg{display:block}
 #chatpop h4:not(:first-child){margin-top:14px}
 .chatnone{padding:4px 8px 8px;color:var(--mute);font-size:12px}
 .chatrow .ct small.meta{font-size:10.5px;opacity:.85}
@@ -155,11 +159,18 @@ body.ended .gate,body.ended #xacts{pointer-events:none;opacity:.45}
 .xacts .btn.p{flex:1 1 auto;text-align:center;padding:7px 11px}
 .btn.link{border:0;background:none;color:var(--mute);text-decoration:underline;padding:5px 4px}
 .btn.link:hover{color:var(--ink);background:none}
-.btn.gate.on{border-color:color-mix(in srgb,var(--new) 60%,transparent);color:var(--new)}
-.btn.gate.off{border-color:var(--del);color:var(--del)}
+.btn.gate{display:inline-flex;align-items:center;gap:7px;border:0;background:none;padding:2px 4px;color:var(--mute);font-weight:500}
+.btn.gate:hover{background:none;color:var(--ink)}
+.btn.gate .gsw{position:relative;width:24px;height:14px;border-radius:7px;background:var(--line);flex:none;transition:background .15s}
+.btn.gate .gsw::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:#fff;transition:transform .15s}
+.btn.gate.on .gsw{background:var(--new)}.btn.gate.on .gsw::after{transform:translateX(10px)}
+.btn.gate .gs{display:none}
+.btn.quit{width:100%;border-color:var(--del);color:var(--del);text-align:center}
+.qhint{display:block;color:var(--mute);font-size:11px;line-height:1.35;margin-top:6px}
+.stopped{position:fixed;inset:0;z-index:99;background:var(--win);color:var(--ink);display:flex;align-items:center;justify-content:center;text-align:center;font-size:15px;line-height:1.6}
 .seg button{display:flex;align-items:center;padding:3px 8px}
 .seg svg{width:13px;height:13px}
-.btn.gate{font-size:11.5px;padding:2px 10px;border-radius:6px;white-space:nowrap;flex:none}
+.btn.gate{font-size:12px;white-space:nowrap;flex:none;min-width:94px;justify-content:space-between}
 .dstat{font-family:var(--mono);font-size:10.5px;flex:none}
 .da{color:var(--new)}.dd{color:var(--del)}
 /* Folders get filled triangles, sections get thin angle chevrons: the shapes the editor's own explorer uses. */
@@ -338,7 +349,7 @@ details.about[open] summary::before{transform:rotate(45deg);margin-top:-3px}
 </style>
 <script>
 /* Theme before first paint, so a dark choice never flashes light. */
-(function(){try{var s=JSON.parse(localStorage.getItem('plan-gate-settings')||'{}');var t=s.theme||'light';
+(function(){try{var s=JSON.parse(localStorage.getItem('plan-gate-settings')||'{}');try{var m=JSON.parse(document.querySelector('meta[name="pg-settings"]').content);for(var k in m)s[k]=m[k]}catch(e){}var t=s.theme||'light';
 if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
 document.documentElement.dataset.theme=t;if(s.chatOpen===false)document.documentElement.classList.add('panel-hidden')}catch(e){}})();
 </script>
@@ -349,7 +360,7 @@ document.documentElement.dataset.theme=t;if(s.chatOpen===false)document.document
     <div class="pop left" id="chatpop" role="dialog" aria-label="Chats"></div>
     <div class="goal"><span class="goalline" id="goal"></span><small id="gsub"></small></div>
 <span class="vd"></span>
-    <button class="btn gate" id="gate" type="button">Gate</button>
+    <button class="btn gate" id="gate" type="button"><span>Plan mode</span><span class="gsw"></span></button>
     <span class="vd"></span>
     <button class="ib" id="sbtog" type="button" title="Hide or show the Claude chat" aria-label="Hide or show the Claude chat"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.8"/><path d="M10 3v10"/></svg></button>
     <button class="ib" id="gear" type="button" title="Settings" aria-label="Settings" aria-expanded="false" aria-haspopup="true"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h6M12 4.5h1.5M2.5 11.5h1.5M7.5 11.5h6"/><circle cx="10.2" cy="4.5" r="1.7"/><circle cx="5.8" cy="11.5" r="1.7"/></svg></button>
@@ -360,6 +371,9 @@ document.documentElement.dataset.theme=t;if(s.chatOpen===false)document.document
         </div></div>
       <div class="set"><div class="swrow"><span>Autosave<small>Saves your edits shortly after you stop typing.</small></span>
         <button class="sw" id="autosw" type="button" role="switch" aria-checked="true" aria-label="Autosave"></button></div></div>
+      <div class="set"><h4>Plan Code</h4>
+        <button class="btn quit" id="quit" type="button">Quit Plan Code</button>
+        <small class="qhint">Turns the gate off in every chat and stops this viewer. <code>/plancode</code> brings it back.</small></div>
     </div>
   </div>
   <div class="mtabs" id="mtabs" role="tablist">

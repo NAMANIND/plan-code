@@ -61,7 +61,7 @@ test('the server speaks MCP and lists the plan tools', async () => {
   expect(init.result.serverInfo.name).toBe('plan-code')
   const list = await rpc('tools/list', {})
   const names = list.result.tools.map(t => t.name).sort()
-  expect(names).toEqual(['plan_changed', 'plan_note', 'plan_reply', 'plangate', 'propose_plan', 'wait_for_approval'])
+  expect(names).toEqual(['plan_changed', 'plan_note', 'plan_reply', 'plancode', 'propose_plan', 'wait_for_approval'])
 })
 
 test('the hook passes the chat id to our own tools and always allows them', () => {
@@ -138,11 +138,11 @@ test('a gate turned off stays off when a plan is proposed', async () => {
   expect(text).toMatch(/gate is OFF/)
   expect(planNow().active).toBe(false)
   expect(verdict(hook('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: path.join(project, 'zzz.js') } }))).toBe('allow')
-  expect(await call('plangate', { action: 'status' })).toMatch(/off/)
+  expect(await call('plancode', { action: 'status' })).toMatch(/off/)
 })
 
-test('plangate on turns it back on, and waiting times out cleanly', async () => {
-  expect(await call('plangate', { action: 'on' })).toMatch(/Plan gate is on/)
+test('plancode on turns it back on, and waiting times out cleanly', async () => {
+  expect(await call('plancode', { action: 'on' })).toMatch(/Plan gate is on/)
   expect(planNow().active).toBe(true)
   const text = await call('wait_for_approval')
   expect(text).toMatch(/Still waiting/)

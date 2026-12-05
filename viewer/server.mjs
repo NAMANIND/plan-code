@@ -1,4 +1,4 @@
-// Plan Gate viewer: a tiny local web server, no dependencies. One process serves every chat.
+// Plan Code viewer: a tiny local web server, no dependencies. One process serves every chat.
 //   node server.mjs --registry <dir> [--port N]          shared viewer: chats are listed from the registry folder
 //   node server.mjs --root <repo> --state <plan.json> [--actions <actions.jsonl>] [--port N]   one project, no registry
 // Serves the page, pushes plan state over SSE, reads repo files for the editor pane,
@@ -7,7 +7,9 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import os from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { gateOffEverywhere } from '../core/store.mjs'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -459,12 +461,38 @@ setInterval(() => {
   for (const c of sessions.values()) for (const res of c.clients) res.write(': ping\n\n')
 }, 25000).unref()
 
-// The tab icon: a door frame with the door swung slightly open, a warm light in the opening.
+// The tab icon: a file tree on a terracotta tile, with the right-hand node approved (check).
 const ICON =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
-  '<rect x="5" y="2" width="22" height="28" rx="1.5" fill="#F2D6A2" stroke="#2B2926" stroke-width="2.6"/>' +
-  '<polygon points="5.8,2.8 19,6.6 19,25.4 5.8,29.2" fill="#C15F3C" stroke="#2B2926" stroke-width="1.4" stroke-linejoin="round"/>' +
-  '<circle cx="16" cy="16.5" r="1.4" fill="#FAF9F5"/></svg>'
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">' +
+  '<rect width="120" height="120" rx="26" fill="#C15F3C"/>' +
+  '<circle cx="60" cy="34" r="9" fill="#FAF9F5"/>' +
+  '<path d="M60 43V56M60 56H34V70M60 56H86V70" stroke="#FAF9F5" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<circle cx="34" cy="82" r="10" fill="#FAF9F5"/>' +
+  '<circle cx="86" cy="82" r="12" fill="#2B2926"/>' +
+  '<path d="M80 82l4 4 8-9" stroke="#FAF9F5" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+// ---- settings: kept on disk, so the theme survives a cleared browser or a different address ----
+const SETTINGS_FILE = path.join(process.env.PLAN_CODE_HOME || path.join(os.homedir(), '.plan-code'), 'settings.json')
+function readSettings() {
+  try {
+    const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))
+    const o = {}
+    if (['light', 'dark', 'system'].includes(j.theme)) o.theme = j.theme
+    if (typeof j.autosave === 'boolean') o.autosave = j.autosave
+    if (typeof j.chatOpen === 'boolean') o.chatOpen = j.chatOpen
+    return o
+  } catch {
+    return {}
+  }
+}
+function writeSettings(j) {
+  const o = { ...readSettings() }
+  if (['light', 'dark', 'system'].includes(j.theme)) o.theme = j.theme
+  if (typeof j.autosave === 'boolean') o.autosave = j.autosave
+  if (typeof j.chatOpen === 'boolean') o.chatOpen = j.chatOpen
+  fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true })
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(o))
+}
 
 // ---- http ----
 const send = (res, code, body, type = 'application/json') => {
@@ -483,13 +511,41 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' })
     return res.end(ICON)
   }
+  // Quit: gate off in every chat, then this viewer exits and the port is free. A custom header (or the token) is
+  // required, so a web page cannot trigger it: a cross-site request with a custom header needs a preflight we never answer.
+  if (url.pathname === '/quit' && req.method === 'POST' && (req.headers['x-plan-code'] === 'quit' || url.searchParams.get('t') === TOKEN)) {
+    const n = REGISTRY ? gateOffEverywhere(REGISTRY) : 0
+    send(res, 200, { ok: true, chats: n })
+    setTimeout(() => process.exit(0), 300)
+    return
+  }
   if (url.pathname === '/') {
-    const html = fs.readFileSync(path.join(here, 'index.html'), 'utf8').replace('__TOKEN__', TOKEN)
+    const html = fs
+      .readFileSync(path.join(here, 'index.html'), 'utf8')
+      .replace('__TOKEN__', TOKEN)
+      .replace('__SETTINGS__', JSON.stringify(readSettings()).replace(/&/g, '&amp;').replace(/"/g, '&quot;'))
     return send(res, 200, html, 'text/html')
   }
   if (url.pathname === '/app.js') return send(res, 200, fs.readFileSync(path.join(here, 'app.js'), 'utf8'), 'text/javascript')
 
   if (url.searchParams.get('t') !== TOKEN) return send(res, 401, { error: 'bad token' })
+
+  if (url.pathname === '/settings' && req.method === 'POST') {
+    let body = ''
+    req.on('data', d => {
+      body += d
+      if (body.length > 2000) req.destroy()
+    })
+    req.on('end', () => {
+      try {
+        writeSettings(JSON.parse(body))
+        send(res, 200, { ok: true })
+      } catch {
+        send(res, 400, { error: 'bad settings' })
+      }
+    })
+    return
+  }
 
   scanRegistry()
   if (url.pathname === '/sessions') return send(res, 200, { chats: listChats() })
