@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { expect } from './expect.js'
 
 import type { Action, Phase, Plan, PlanNode, Risk } from '../core/types.js'
-import { VIEWER_PORT, ENTRY_MAX_AGE, HISTORY_MAX_AGE, chatStatus, activeBatch, applyAction, isQueuedRun, chatLines, finishRun, isAlive, isApproval, markChanged, mergePlan, parseActions, parseEntry, regEntry, registryDir, stateDir } from '../core/state.js'
+import { dropWaiting, VIEWER_PORT, ENTRY_MAX_AGE, HISTORY_MAX_AGE, chatStatus, activeBatch, applyAction, isQueuedRun, chatLines, finishRun, isAlive, isApproval, markChanged, mergePlan, parseActions, parseEntry, regEntry, registryDir, stateDir } from '../core/state.js'
 
 const node = (path: string, phase: Phase, risk: Risk = 'low'): PlanNode => ({
   path,
@@ -335,4 +335,17 @@ test('abandonRun: unwritten approved files go back to waiting, written ones are 
   expect(r.nodes.map(n => n.phase)).toEqual(['done', 'proposed'])
   expect(r.run).toBe(undefined)
   expect(abandonRun({ ...s, run: undefined }).nodes[1]!.phase).toBe('proposed')
+})
+
+test('switching plan mode off drops what was waiting for approval and keeps the rest', () => {
+  const p: Plan = { ...plan(), active: true, goal: 'g', violations: [{ id: 'v', path: 'x.ts' }], nodes: [node('a.ts', 'proposed'), node('b.ts', 'approved'), node('c.ts', 'done')] }
+  const off = applyAction(p, { type: 'gate', active: false }).state
+  expect(off.nodes.map(n => n.path)).toEqual(['b.ts', 'c.ts'])
+  expect(off.violations.length).toBe(0)
+  expect(off.goal).toBe('g')
+  const empty = dropWaiting({ ...p, nodes: [node('a.ts', 'proposed')] })
+  expect(empty.nodes.length).toBe(0)
+  expect(empty.goal).toBe('')
+  const same = { ...p, nodes: [node('c.ts', 'done')], violations: [] }
+  expect(dropWaiting(same)).toBe(same)
 })

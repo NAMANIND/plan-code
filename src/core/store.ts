@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { emptyPlan, applyAction, parseActions, regEntry, registryDir, stateDir, hashOf, chatLines } from './state.js'
 import { messagesFromTranscript } from './transcript.js'
+import { cleanProvider } from './providers.js'
 import type { Chat, Plan } from './types.js'
 
 export const tmpRoot = (): string => process.env.PLAN_CODE_TMP || '/tmp'
@@ -23,7 +24,7 @@ export function chatPaths(cwd: string, sid?: string): Chat {
   const raw = sid || hashOf(cwd)
   const id = `pc-${raw}`
   const tmp = tmpRoot()
-  return { id, raw, cwd, dir: stateDir(tmp, cwd, id), reg: registryDir(tmp) }
+  return { id, raw, cwd, dir: stateDir(tmp, cwd, id), reg: registryDir(tmp), provider: cleanProvider(process.env.PLAN_CODE_PROVIDER) }
 }
 
 const readText = (f: string): string => {
@@ -98,7 +99,7 @@ export function initChat(chat: Chat): void {
 // This chat's line in the registry. seen = 0 is the "closed" marker the viewer reads as an ended chat.
 export function writeEntry(chat: Chat, goal: unknown, seen = Date.now()): void {
   try {
-    writeAtomic(path.join(chat.reg, `${chat.id}.json`), JSON.stringify(regEntry(chat.id, chat.cwd, goal, chat.dir, seen)))
+    writeAtomic(path.join(chat.reg, `${chat.id}.json`), JSON.stringify(regEntry(chat.id, chat.cwd, goal, chat.dir, seen, chat.provider)))
   } catch {
     /* the next beat tries again */
   }

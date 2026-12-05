@@ -18,7 +18,9 @@ interface PNode {
   riskNote?: string
 }
 interface PViolation { id: string; path: string; tool?: string }
+interface Provider { id: string; name: string; letter: string; color: string; icon?: string }
 interface PState {
+  provider?: Provider
   active: boolean
   goal: string
   nodes: PNode[]
@@ -47,6 +49,51 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
   var DIFFS: Record<string, DiffData> = {}
   var EDIT: Record<string, EditState> = {}
   var CHAT: ChatMsg[] = [] // the session's conversation, mirrored by the plugin
+  // ---- which agent this chat is from: a name, and a badge (its letter in a coloured circle) ----
+  // The server sends both for every chat, so a new provider needs no change here. "Claude" in the page's own text
+  // follows the name of the chat being shown; what the agent itself said in the chat is left as written.
+  var PROV: Provider = { id: 'claude', name: 'Claude', letter: 'C', color: '#C15F3C' }
+  function badge(p: Provider): HTMLElement {
+    var b = el('span', 'pbadge'); b.style.background = p.color; b.title = p.name
+    if (p.icon && /^[a-z0-9]+$/.test(p.icon)) { var i = el('i', 'pic'); i.style.setProperty('--ic', 'url(/provider/' + p.icon + '.svg)'); b.appendChild(i) } else b.textContent = p.letter
+    return b
+  }
+  function localize(root: Node): void {
+    if (PROV.name === 'Claude' || !root || !root.isConnected) return
+    var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    var n: Node | null
+    var todo: Text[] = []
+    while ((n = w.nextNode())) {
+      var par = (n as Text).parentElement
+      if (par && !par.closest('.thread, .code, textarea, script, style') && (n as Text).data.indexOf('Claude') >= 0) todo.push(n as Text)
+    }
+    todo.forEach(function (t) { t.data = t.data.replace(/Claude/g, PROV.name) })
+    if (root.nodeType === 1) (root as Element).querySelectorAll('[title],[aria-label],[placeholder]').forEach(function (e) {
+      ;['title', 'aria-label', 'placeholder'].forEach(function (a) {
+        var v = e.getAttribute(a)
+        if (v && v.indexOf('Claude') >= 0 && !e.closest('.thread')) e.setAttribute(a, v.replace(/Claude/g, PROV.name))
+      })
+    })
+  }
+  var locking = false
+  new MutationObserver(function (muts) {
+    if (locking || PROV.name === 'Claude') return
+    locking = true
+    muts.forEach(function (m) { m.addedNodes.forEach(function (n) { localize(n.nodeType === 3 ? n.parentNode as Node : n) }) })
+    locking = false
+  }).observe(document.body, { childList: true, subtree: true })
+  function setProvider(p: Provider | undefined): void {
+    if (!p) return
+    var was = PROV.name, same = p.id === PROV.id && p.name === PROV.name && !!document.querySelector('.chatbar .pbadge')
+    if (same) return
+    PROV = p
+    var bar = document.querySelector('.chatbar')
+    if (bar) { bar.innerHTML = ''; bar.appendChild(badge(p)); bar.appendChild(document.createTextNode(p.name)) }
+    var mb = document.querySelector('#mbar b'); if (mb) mb.textContent = p.name
+    document.title = 'Plan Code'
+    if (was !== p.name) { renderChats(); render(); renderChrome() }
+    localize(document.body)
+  }
   var CHATSTATE = { working: false, since: 0 } // whether Claude is mid-turn, and since when
   // Several files can be open as tabs. ui.sel says which waiting files are ticked: ticked unless it is set to false.
   var ui = {
@@ -927,7 +974,8 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
 
     $('vt').setAttribute('aria-pressed', String(ui.view === 'tree')); $('vl').setAttribute('aria-pressed', String(ui.view === 'diff'))
     $('status').innerHTML = '<span><b>' + cnt.done + '/' + cs.length + '</b> written</span>' + (cnt.proposed ? '<span><b>' + cnt.proposed + '</b> to approve</span>' : '') +
-      (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + (ui.live ? '' : '<span class="warn" title="The viewer stopped or the connection dropped. Run /plancode to start it again.">disconnected</span>')
+      (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + (ui.live ? '' : '<span class="warn" title="The viewer stopped or the connection dropped. Run /plancode to start it again.">disconnected</span>') +
+      '<span class="prov" title="' + esc(PROV.name) + '"><span class="pbadge" style="background:' + esc(PROV.color) + '">' + (PROV.icon && /^[a-z0-9]+$/.test(PROV.icon) ? '<i class="pic" style="--ic:url(/provider/' + PROV.icon + '.svg)"></i>' : esc(PROV.letter)) + '</span>' + esc(PROV.name) + '</span>'
   }
   $('vt').onclick = function () { ui.view = 'tree'; render() }
   $('vl').onclick = function () {
@@ -940,6 +988,7 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
   // ---- state in ----
   function onState(s: PState) {
     S = Object.assign({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }, s)
+    setProvider(S.provider)
     derive()
     // A new plan starts with every waiting file ticked again.
     if (S.goal !== prevGoal) { ui.sel = {}; prevGoal = S.goal }
@@ -1021,6 +1070,7 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
     applySettings()
   })()
 
+  var wasDown = false
   var ES: EventSource | null = null
   function connect() {
     if (ES) ES.close()
@@ -1032,7 +1082,8 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
       CHATSTATE = { working: !!d.working, since: d.since || 0 }
       renderPanel()
     })
-    es.onerror = function () { ui.live = false; renderChrome() }
+    es.onerror = function () { ui.live = false; wasDown = true; renderChrome() }
+    es.onopen = function () { if (wasDown) location.reload() } // the viewer came back (maybe updated): load its new page
   }
   // The Thinking timer ticks without redrawing the whole panel.
   setInterval(function () {
@@ -1082,7 +1133,8 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
     b.setAttribute('aria-label', b.title)
     if (cur) b.appendChild(el('span', 'cd ' + chatDot(cur)))
     var others = CHATS.filter(function (x) { return x.id !== SID && !x.ended && x.waiting > 0 }).length
-    if (others) b.appendChild(el('span', 'badge', String(others)))
+    // No number on this button; chats waiting for approval show their count in the list.
+    if (others) b.title += ' (' + others + ' waiting)'
     p.innerHTML = ''
     var cx = el('button', 'chatx'); cx.type = 'button'; cx.title = 'Close'; cx.setAttribute('aria-label', 'Close chats')
     cx.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
@@ -1093,8 +1145,11 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
       if (!list.length) { p.appendChild(el('div', 'chatnone', empty)); return }
       list.forEach(function (x) {
         var row = el('button', 'chatrow' + (x.id === SID ? ' on' : '')); row.type = 'button'
-        row.appendChild(el('span', 'cd ' + chatDot(x)))
-        var t = el('span', 'ct', ''); var a = el('b', ''); a.textContent = x.title || x.name; t.appendChild(a)
+        // The status dot belongs to the title line; the provider badge sits in the bottom-right corner of the row.
+        var t = el('span', 'ct', ''); var tl = el('span', 'tl'); tl.appendChild(el('span', 'cd ' + chatDot(x)))
+        // Files waiting for approval: just the count, right beside the dot.
+        if (!x.ended && x.waiting) { var wb = el('span', 'badge'); wb.textContent = String(x.waiting); wb.title = x.waiting + (x.waiting === 1 ? ' file' : ' files') + ' to approve'; tl.appendChild(wb) }
+        var a = el('b', ''); a.textContent = x.title || x.name; tl.appendChild(a); t.appendChild(tl)
         var g = el('small', ''); g.textContent = x.goal || 'No plan yet'; t.appendChild(g)
         var m = el('small', 'meta'); m.title = x.folder || ''
         // With a title as the name, the project folder moves down to this line.
@@ -1102,7 +1157,7 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
         m.textContent = pre + (x.ended ? ago(x.last) + (x.total ? ' · ' + x.done + '/' + x.total + ' files' : '') : (x.total ? x.done + '/' + x.total + ' files' : 'no plan yet'))
         t.appendChild(m)
         row.appendChild(t)
-        if (!x.ended && x.waiting) row.appendChild(el('span', 'badge', x.waiting + ' to approve'))
+        if (x.provider) { var pc = el('span', 'pcorner'); pc.appendChild(badge(x.provider)); pc.appendChild(document.createTextNode(x.provider.name)); row.appendChild(pc) }
         row.onclick = function () { p.classList.remove('open'); switchChat(x.id) }
         p.appendChild(row)
       })

@@ -10,8 +10,9 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { VIEWER_PORT, approvedPaths, markChanged, mergePlan, sameFile } from '../core/state.js'
+import { VIEWER_PORT, approvedPaths, markChanged, mergePlan, sameFile, dropWaiting } from '../core/state.js'
 import { maxRisk, riskFloor, similarFiles, symbolsIn, repoFiles, definedAt } from '../core/hints.js'
+import { viewerBuild } from '../core/build.js'
 import { applyPending, chatPaths, gateOffEverywhere, drainInbox, initChat, inboxSize, loadPlan, mirrorChat, readMeta, readPid, updatePlan, writeEntry } from '../core/store.js'
 import type { Change, Chat, Plan, PlanNode, Risk } from '../core/types.js'
 
@@ -116,23 +117,50 @@ function chatFor(args?: Args): Chat {
 // ---- the shared viewer ----
 let viewerChild: ChildProcess | null = null
 let viewerTried = 0
-const ping = (): Promise<boolean> =>
-  new Promise<boolean>(resolve => {
+// null = no viewer answering; otherwise the build it reports ('' for an older viewer that reports none).
+const ping = (): Promise<string | null> =>
+  new Promise<string | null>(resolve => {
     const req = http.get({ host: '127.0.0.1', port: VIEWER_PORT, path: '/ping', timeout: 1500 }, res => {
       let body = ''
       res.on('data', d => (body += d))
-      res.on('end', () => resolve(body.includes('plan-gate-viewer')))
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(body)
+          resolve(j.app === 'plan-gate-viewer' ? String(j.build ?? '') : null)
+        } catch {
+          resolve(null)
+        }
+      })
+    })
+    req.on('error', () => resolve(null))
+    req.on('timeout', () => {
+      req.destroy()
+      resolve(null)
+    })
+  })
+const askShutdown = (): Promise<boolean> =>
+  new Promise<boolean>(resolve => {
+    const req = http.request({ host: '127.0.0.1', port: VIEWER_PORT, path: '/shutdown', method: 'POST', headers: { 'x-plan-code': 'shutdown' }, timeout: 1500 }, res => {
+      res.resume()
+      res.on('end', () => resolve(res.statusCode === 200))
     })
     req.on('error', () => resolve(false))
     req.on('timeout', () => {
       req.destroy()
       resolve(false)
     })
+    req.end()
   })
 async function ensureViewer(chat: Chat | null): Promise<void> {
   if (!chat || process.env.PLAN_CODE_NO_VIEWER) return // the tests run without a viewer
   const link = `http://localhost:${VIEWER_PORT}/?s=${chat.id}`
-  if (!(await ping())) {
+  // A viewer from an older version of the plugin is asked to step aside, then replaced by the current one.
+  let running = await ping()
+  if (running !== null && running !== viewerBuild(path.dirname(VIEWER))) {
+    if (await askShutdown()) for (let i = 0; i < 25 && (await ping()) !== null; i++) await sleep(120)
+    running = await ping()
+  }
+  if (running === null) {
     if (Date.now() - viewerTried < 15000) return
     viewerTried = Date.now()
     try {
@@ -141,7 +169,7 @@ async function ensureViewer(chat: Chat | null): Promise<void> {
     } catch {
       return
     }
-    for (let i = 0; i < 25 && !(await ping()); i++) await sleep(120)
+    for (let i = 0; i < 25 && (await ping()) === null; i++) await sleep(120)
   }
   if (loadPlan(chat.dir).viewerUrl !== link) await updatePlan(chat, s => ({ ...s, viewerUrl: link }))
 }
@@ -310,12 +338,12 @@ async function plancode(args: Args): Promise<string> {
   const chat = chatFor(args)
   if (args.action === 'quit') {
     const n = gateOffEverywhere(chat.reg)
-    await updatePlan(chat, s => ({ ...s, active: false, manualOff: true }))
+    await updatePlan(chat, s => ({ ...dropWaiting(s), active: false, manualOff: true }))
     const stopped = await quitViewer()
     return `Plan Code quit. Gate off in ${n} chat${n === 1 ? '' : 's'}; viewer ${stopped ? `stopped (port ${VIEWER_PORT} is free)` : 'was not running'}. /plancode turns it on again.`
   }
   const action = args.action === 'on' || args.action === 'off' ? args.action : 'status'
-  if (action !== 'status') await updatePlan(chat, s => ({ ...s, active: action === 'on', manualOff: action === 'off' }))
+  if (action !== 'status') await updatePlan(chat, s => (action === 'off' ? { ...dropWaiting(s), active: false, manualOff: true } : { ...s, active: true, manualOff: false }))
   const s = loadPlan(chat.dir)
   if (action === 'on') await ensureViewer(chat)
   const link = loadPlan(chat.dir).viewerUrl || `http://localhost:${VIEWER_PORT}/?s=${chat.id}`

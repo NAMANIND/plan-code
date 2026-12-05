@@ -8,6 +8,77 @@
     var DIFFS = {};
     var EDIT = {};
     var CHAT = []; // the session's conversation, mirrored by the plugin
+    // ---- which agent this chat is from: a name, and a badge (its letter in a coloured circle) ----
+    // The server sends both for every chat, so a new provider needs no change here. "Claude" in the page's own text
+    // follows the name of the chat being shown; what the agent itself said in the chat is left as written.
+    var PROV = { id: 'claude', name: 'Claude', letter: 'C', color: '#C15F3C' };
+    function badge(p) {
+        var b = el('span', 'pbadge');
+        b.style.background = p.color;
+        b.title = p.name;
+        if (p.icon && /^[a-z0-9]+$/.test(p.icon)) {
+            var i = el('i', 'pic');
+            i.style.setProperty('--ic', 'url(/provider/' + p.icon + '.svg)');
+            b.appendChild(i);
+        }
+        else
+            b.textContent = p.letter;
+        return b;
+    }
+    function localize(root) {
+        if (PROV.name === 'Claude' || !root || !root.isConnected)
+            return;
+        var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        var n;
+        var todo = [];
+        while ((n = w.nextNode())) {
+            var par = n.parentElement;
+            if (par && !par.closest('.thread, .code, textarea, script, style') && n.data.indexOf('Claude') >= 0)
+                todo.push(n);
+        }
+        todo.forEach(function (t) { t.data = t.data.replace(/Claude/g, PROV.name); });
+        if (root.nodeType === 1)
+            root.querySelectorAll('[title],[aria-label],[placeholder]').forEach(function (e) {
+                ;
+                ['title', 'aria-label', 'placeholder'].forEach(function (a) {
+                    var v = e.getAttribute(a);
+                    if (v && v.indexOf('Claude') >= 0 && !e.closest('.thread'))
+                        e.setAttribute(a, v.replace(/Claude/g, PROV.name));
+                });
+            });
+    }
+    var locking = false;
+    new MutationObserver(function (muts) {
+        if (locking || PROV.name === 'Claude')
+            return;
+        locking = true;
+        muts.forEach(function (m) { m.addedNodes.forEach(function (n) { localize(n.nodeType === 3 ? n.parentNode : n); }); });
+        locking = false;
+    }).observe(document.body, { childList: true, subtree: true });
+    function setProvider(p) {
+        if (!p)
+            return;
+        var was = PROV.name, same = p.id === PROV.id && p.name === PROV.name && !!document.querySelector('.chatbar .pbadge');
+        if (same)
+            return;
+        PROV = p;
+        var bar = document.querySelector('.chatbar');
+        if (bar) {
+            bar.innerHTML = '';
+            bar.appendChild(badge(p));
+            bar.appendChild(document.createTextNode(p.name));
+        }
+        var mb = document.querySelector('#mbar b');
+        if (mb)
+            mb.textContent = p.name;
+        document.title = 'Plan Code';
+        if (was !== p.name) {
+            renderChats();
+            render();
+            renderChrome();
+        }
+        localize(document.body);
+    }
     var CHATSTATE = { working: false, since: 0 }; // whether Claude is mid-turn, and since when
     // Several files can be open as tabs. ui.sel says which waiting files are ticked: ticked unless it is set to false.
     var ui = {
@@ -1214,7 +1285,8 @@
         $('vt').setAttribute('aria-pressed', String(ui.view === 'tree'));
         $('vl').setAttribute('aria-pressed', String(ui.view === 'diff'));
         $('status').innerHTML = '<span><b>' + cnt.done + '/' + cs.length + '</b> written</span>' + (cnt.proposed ? '<span><b>' + cnt.proposed + '</b> to approve</span>' : '') +
-            (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + (ui.live ? '' : '<span class="warn" title="The viewer stopped or the connection dropped. Run /plancode to start it again.">disconnected</span>');
+            (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + (ui.live ? '' : '<span class="warn" title="The viewer stopped or the connection dropped. Run /plancode to start it again.">disconnected</span>') +
+            '<span class="prov" title="' + esc(PROV.name) + '"><span class="pbadge" style="background:' + esc(PROV.color) + '">' + (PROV.icon && /^[a-z0-9]+$/.test(PROV.icon) ? '<i class="pic" style="--ic:url(/provider/' + PROV.icon + '.svg)"></i>' : esc(PROV.letter)) + '</span>' + esc(PROV.name) + '</span>';
     }
     $('vt').onclick = function () { ui.view = 'tree'; render(); };
     $('vl').onclick = function () {
@@ -1227,6 +1299,7 @@
     // ---- state in ----
     function onState(s) {
         S = Object.assign({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }, s);
+        setProvider(S.provider);
         derive();
         // A new plan starts with every waiting file ticked again.
         if (S.goal !== prevGoal) {
@@ -1334,6 +1407,7 @@
             applyTheme(); });
         applySettings();
     })();
+    var wasDown = false;
     var ES = null;
     function connect() {
         if (ES)
@@ -1346,7 +1420,9 @@
             CHATSTATE = { working: !!d.working, since: d.since || 0 };
             renderPanel();
         });
-        es.onerror = function () { ui.live = false; renderChrome(); };
+        es.onerror = function () { ui.live = false; wasDown = true; renderChrome(); };
+        es.onopen = function () { if (wasDown)
+            location.reload(); }; // the viewer came back (maybe updated): load its new page
     }
     // The Thinking timer ticks without redrawing the whole panel.
     setInterval(function () {
@@ -1419,8 +1495,9 @@
         if (cur)
             b.appendChild(el('span', 'cd ' + chatDot(cur)));
         var others = CHATS.filter(function (x) { return x.id !== SID && !x.ended && x.waiting > 0; }).length;
+        // No number on this button; chats waiting for approval show their count in the list.
         if (others)
-            b.appendChild(el('span', 'badge', String(others)));
+            b.title += ' (' + others + ' waiting)';
         p.innerHTML = '';
         var cx = el('button', 'chatx');
         cx.type = 'button';
@@ -1438,11 +1515,21 @@
             list.forEach(function (x) {
                 var row = el('button', 'chatrow' + (x.id === SID ? ' on' : ''));
                 row.type = 'button';
-                row.appendChild(el('span', 'cd ' + chatDot(x)));
+                // The status dot belongs to the title line; the provider badge sits in the bottom-right corner of the row.
                 var t = el('span', 'ct', '');
+                var tl = el('span', 'tl');
+                tl.appendChild(el('span', 'cd ' + chatDot(x)));
+                // Files waiting for approval: just the count, right beside the dot.
+                if (!x.ended && x.waiting) {
+                    var wb = el('span', 'badge');
+                    wb.textContent = String(x.waiting);
+                    wb.title = x.waiting + (x.waiting === 1 ? ' file' : ' files') + ' to approve';
+                    tl.appendChild(wb);
+                }
                 var a = el('b', '');
                 a.textContent = x.title || x.name;
-                t.appendChild(a);
+                tl.appendChild(a);
+                t.appendChild(tl);
                 var g = el('small', '');
                 g.textContent = x.goal || 'No plan yet';
                 t.appendChild(g);
@@ -1453,8 +1540,12 @@
                 m.textContent = pre + (x.ended ? ago(x.last) + (x.total ? ' · ' + x.done + '/' + x.total + ' files' : '') : (x.total ? x.done + '/' + x.total + ' files' : 'no plan yet'));
                 t.appendChild(m);
                 row.appendChild(t);
-                if (!x.ended && x.waiting)
-                    row.appendChild(el('span', 'badge', x.waiting + ' to approve'));
+                if (x.provider) {
+                    var pc = el('span', 'pcorner');
+                    pc.appendChild(badge(x.provider));
+                    pc.appendChild(document.createTextNode(x.provider.name));
+                    row.appendChild(pc);
+                }
                 row.onclick = function () { p.classList.remove('open'); switchChat(x.id); };
                 p.appendChild(row);
             });

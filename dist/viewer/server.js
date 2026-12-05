@@ -11,6 +11,8 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gateOffEverywhere } from '../core/store.js';
+import { providerInfo } from '../core/providers.js';
+import { viewerBuild } from '../core/build.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
 // One bad request or a missing file must never take the shared viewer down for every chat: log it and carry on.
 process.on('uncaughtException', e => console.error('plan-code viewer:', e && e.stack ? e.stack : e));
@@ -22,6 +24,7 @@ const arg = (k, d) => {
 const REGISTRY = arg('registry', '');
 const PORT = Number(arg('port', '0'));
 const TOKEN = crypto.randomBytes(16).toString('hex');
+const BUILD = viewerBuild(here);
 const ENTRY_MAX_AGE = 60_000; // a chat silent for longer than this is no longer running (it stays listed as earlier)
 const HISTORY_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // ...for a week, read-only
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', 'coverage', '.DS_Store']);
@@ -84,7 +87,7 @@ function parseEntry(text) {
         // The state folder is one the plugin made; nothing else in the temp dir is read as a chat.
         if (!path.basename(e.dir).startsWith('plan-gate-') || !path.isAbsolute(e.dir) || !path.isAbsolute(e.cwd))
             return null;
-        return { id: e.id, cwd: e.cwd, goal: String(e.goal ?? ''), dir: e.dir, seen: e.seen };
+        return { id: e.id, cwd: e.cwd, goal: String(e.goal ?? ''), dir: e.dir, seen: e.seen, ...(typeof e.provider === 'string' ? { provider: e.provider } : {}) };
     }
     catch {
         return null;
@@ -148,6 +151,7 @@ function scanRegistry() {
             c.seen = e.seen;
             c.ended = status === 'ended';
             c.goal = e.goal;
+            c.provider = e.provider;
             sessions.set(e.id, c);
             snapshot(c, readState(c));
         }
@@ -249,6 +253,7 @@ function listChats() {
         name: c.name,
         folder: c.ROOT,
         title: titleOf(c),
+        provider: providerInfo(c.provider),
         ended: !!c.ended,
         last: activityOf(c),
         total: s.nodes.length,
@@ -505,7 +510,7 @@ function withContext(ops, ctx = 3) {
 function pushState(c) {
     const s = readState(c);
     // The title and ended flag ride along, so a live update never drops them from the page.
-    const json = JSON.stringify({ ...s, title: titleOf(c), ended: !!c.ended });
+    const json = JSON.stringify({ ...s, title: titleOf(c), provider: providerInfo(c.provider), ended: !!c.ended });
     if (json === c.last)
         return;
     c.last = json;
@@ -584,7 +589,13 @@ const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     // Another chat asks this before deciding whether to start a viewer of its own.
     if (url.pathname === '/ping')
-        return send(res, 200, { app: 'plan-gate-viewer' });
+        return send(res, 200, { app: 'plan-gate-viewer', build: BUILD });
+    // An updated plugin asks an older viewer to step aside (the gates are left as they are). Same custom-header rule as /quit.
+    if (url.pathname === '/shutdown' && req.method === 'POST' && req.headers['x-plan-code'] === 'shutdown') {
+        send(res, 200, { ok: true });
+        setTimeout(() => process.exit(0), 200);
+        return;
+    }
     // Browsers ask for the icon on their own, with no token, so it is served here like the page.
     if (url.pathname === '/favicon.svg' || url.pathname === '/favicon.ico') {
         res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600' });
@@ -597,6 +608,18 @@ const server = http.createServer((req, res) => {
         send(res, 200, { ok: true, chats: n });
         setTimeout(() => process.exit(0), 300);
         return;
+    }
+    // Provider logos (Simple Icons, in assets/providers): a fixed name list, never a path from the request.
+    const pm = /^\/provider\/([a-z0-9]{3,20})\.svg$/.exec(url.pathname);
+    if (pm) {
+        try {
+            const svg = fs.readFileSync(path.join(here, '..', '..', 'assets', 'providers', pm[1] + '.svg'), 'utf8');
+            res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
+            return res.end(svg);
+        }
+        catch {
+            return send(res, 404, { error: 'no such icon' });
+        }
     }
     if (url.pathname === '/') {
         const html = fs
@@ -639,7 +662,7 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/state') {
         const s = readState(c);
         snapshot(c, s);
-        return send(res, 200, { ...s, chatId: c.id, chatName: c.name, title: titleOf(c), ended: !!c.ended });
+        return send(res, 200, { ...s, chatId: c.id, chatName: c.name, title: titleOf(c), provider: providerInfo(c.provider), ended: !!c.ended });
     }
     if (url.pathname === '/tree')
         return send(res, 200, { root: c.ROOT, name: path.basename(c.ROOT), tree: walk(c.ROOT, 0, { n: 0 }), git: c.IS_GIT });
@@ -705,7 +728,7 @@ const server = http.createServer((req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
         c.clients.add(res);
         req.on('close', () => c.clients.delete(res));
-        res.write(`event: state\ndata: ${JSON.stringify({ ...readState(c), title: titleOf(c), ended: !!c.ended })}\n\n`);
+        res.write(`event: state\ndata: ${JSON.stringify({ ...readState(c), title: titleOf(c), provider: providerInfo(c.provider), ended: !!c.ended })}\n\n`);
         res.write(`event: chat\ndata: ${JSON.stringify(readChat(c))}\n\n`);
         return;
     }

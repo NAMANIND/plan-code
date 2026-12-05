@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { emptyPlan, applyAction, parseActions, regEntry, registryDir, stateDir, hashOf, chatLines } from './state.js';
 import { messagesFromTranscript } from './transcript.js';
+import { cleanProvider } from './providers.js';
 export const tmpRoot = () => process.env.PLAN_CODE_TMP || '/tmp';
 // Where one chat keeps its files. No session id (a host that does not give one): one chat per project folder.
 // `raw` is the host's own session id. The chat id is "pc-" plus it, so Plan Code never shares a state folder or a
@@ -20,7 +21,7 @@ export function chatPaths(cwd, sid) {
     const raw = sid || hashOf(cwd);
     const id = `pc-${raw}`;
     const tmp = tmpRoot();
-    return { id, raw, cwd, dir: stateDir(tmp, cwd, id), reg: registryDir(tmp) };
+    return { id, raw, cwd, dir: stateDir(tmp, cwd, id), reg: registryDir(tmp), provider: cleanProvider(process.env.PLAN_CODE_PROVIDER) };
 }
 const readText = (f) => {
     try {
@@ -102,7 +103,7 @@ export function initChat(chat) {
 // This chat's line in the registry. seen = 0 is the "closed" marker the viewer reads as an ended chat.
 export function writeEntry(chat, goal, seen = Date.now()) {
     try {
-        writeAtomic(path.join(chat.reg, `${chat.id}.json`), JSON.stringify(regEntry(chat.id, chat.cwd, goal, chat.dir, seen)));
+        writeAtomic(path.join(chat.reg, `${chat.id}.json`), JSON.stringify(regEntry(chat.id, chat.cwd, goal, chat.dir, seen, chat.provider)));
     }
     catch {
         /* the next beat tries again */

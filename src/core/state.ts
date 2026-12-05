@@ -20,12 +20,12 @@ export const emptyPlan = (): Plan => ({ active: false, goal: '', nodes: [], viol
 // ---- the registry: every chat writes one small entry, and the single viewer reads them all ----
 export const registryDir = (tmp: string): string => `${tmp.replace(/\/$/, '')}/plan-gate-registry`
 export const ENTRY_MAX_AGE = 60_000 // a chat silent for longer than this is no longer running
-export const regEntry = (id: string, cwd: string, goal: unknown, dir: string, now: number): RegEntry => ({ id, cwd, goal: String(goal).slice(0, 200), dir, seen: now })
+export const regEntry = (id: string, cwd: string, goal: unknown, dir: string, now: number, provider?: string): RegEntry => ({ id, cwd, goal: String(goal).slice(0, 200), dir, seen: now, ...(provider ? { provider } : {}) })
 export function parseEntry(text: string): RegEntry | undefined {
   try {
     const e = JSON.parse(text)
     if (typeof e.id !== 'string' || typeof e.cwd !== 'string' || typeof e.dir !== 'string' || typeof e.seen !== 'number') return undefined
-    return { id: e.id, cwd: e.cwd, goal: String(e.goal ?? ''), dir: e.dir, seen: e.seen }
+    return { id: e.id, cwd: e.cwd, goal: String(e.goal ?? ''), dir: e.dir, seen: e.seen, ...(typeof e.provider === 'string' ? { provider: e.provider } : {}) }
   } catch {
     return undefined
   }
@@ -165,6 +165,14 @@ export function mergePlan(s: Plan, goal: string, incoming: PlanNode[]): { state:
   return { state: { ...s, violations: [], nodes }, notes }
 }
 
+// Plan mode switched off: what was still waiting for approval is stale, so it goes. Files already approved, being
+// written or written stay as they are (history). With nothing left, the goal goes too, so the page starts clean.
+export function dropWaiting(s: Plan): Plan {
+  const nodes = s.nodes.filter(n => n.phase !== 'proposed')
+  if (nodes.length === s.nodes.length && s.violations.length === 0) return s
+  return { ...s, nodes, violations: [], goal: nodes.length ? s.goal : '' }
+}
+
 // ---- the chat, as the viewer shows it ----
 const baseName = (p: unknown): string => String(p ?? '').split('/').pop() ?? ''
 const OWN = /^mcp__(?:plugin_plan-code_plan-code|plan-code|plan-gate)__/
@@ -231,7 +239,7 @@ export function applyAction(s: Plan, a: Action): { state: Plan; prompt?: string 
     case 'rejectViolation':
       return { state: { ...s, violations: s.violations.filter(x => x.id !== a.id) } }
     case 'gate':
-      return { state: { ...s, active: !!a.active, manualOff: !a.active } }
+      return { state: a.active ? { ...s, active: true, manualOff: false } : { ...dropWaiting(s), active: false, manualOff: true } }
     case 'build': {
       const paths = (a.paths ?? []).filter(p => s.nodes.some(n => n.path === p && (n.phase === 'approved' || n.phase === 'building')))
       if (paths.length === 0) return { state: s }

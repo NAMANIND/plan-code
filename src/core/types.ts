@@ -41,6 +41,6 @@ export interface Action { type: string; at?: number; path?: string; paths?: stri
 export interface ToolUse { tool?: string; input?: Record<string, unknown> }
 export interface RawMessage { role: string; text?: string; toolUses?: ToolUse[] }
 export interface ChatLine { role: 'user' | 'claude' | 'tool'; text: string; verb?: string }
-export interface RegEntry { id: string; cwd: string; goal: string; dir: string; seen: number }
+export interface RegEntry { id: string; cwd: string; goal: string; dir: string; seen: number; provider?: string }
 export interface Call { kind: 'edit' | 'shell' | 'other'; files?: string[]; command?: string; tool?: string }
-export interface Chat { id: string; raw: string; cwd: string; dir: string; reg: string }
+export interface Chat { id: string; raw: string; cwd: string; dir: string; reg: string; provider: string }
