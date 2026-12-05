@@ -70,6 +70,20 @@ Or add it to your host's MCP config by hand:
 
 This gives the agent `propose_plan`, `wait_for_approval` and the other plan tools, and starts the viewer at **http://localhost:1234/**. An MCP server alone cannot block an edit, so on its own the plan is a request the agent follows. For a hard gate, add the hooks below.
 
+**The icon.** There is nothing to set in the config above: the server sends its own logo when the host connects, in the `serverInfo` of its reply, so a host that shows MCP server icons shows the Plan Code logo, with the name "Plan Code" and a link to this repo. A host without icon support ignores it.
+
+```json
+"serverInfo": {
+  "name": "plan-code",
+  "title": "Plan Code",
+  "version": "0.1.0",
+  "websiteUrl": "https://github.com/NAMANIND/plan-code",
+  "icons": [{ "src": "data:image/svg+xml;base64,…", "mimeType": "image/svg+xml", "sizes": ["any"] }]
+}
+```
+
+The logo is [`assets/logo.svg`](assets/logo.svg), built into the server as a data URI so it works offline.
+
 ### Or by hand: as a Claude Code plugin (MCP server + hooks + `/plancode`)
 
 ```

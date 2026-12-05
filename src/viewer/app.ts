@@ -739,7 +739,9 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
     var last = -1
     msgs.forEach(function (m, i) { if (m.role === 'user') last = i })
     var acts = msgs.slice(last + 1).filter(function (m) { return m.role === 'tool' })
-    var label = '<span class="spark" aria-hidden="true"><i></i><i></i><i></i></span><span>Thinking</span><span class="elapsed" id="elapsed">' + fmtElapsed(Date.now() - CHATSTATE.since) + '</span>'
+    // With plan mode on and files waiting, the agent is not thinking: it is waiting inside the approval call for you.
+    var waitingOnYou = S.active && S.nodes.some(function (n) { return n.phase === 'proposed' })
+    var label = '<span class="spark" aria-hidden="true"><i></i><i></i><i></i></span><span>' + (waitingOnYou ? 'Waiting for your approval' : 'Thinking') + '</span><span class="elapsed" id="elapsed">' + fmtElapsed(Date.now() - CHATSTATE.since) + '</span>'
     return foldRow(label, 'think', function () {
       var list = el('div', 'tgl')
       if (!acts.length) list.appendChild(el('div', '', 'Nothing used yet this turn.'))
@@ -955,7 +957,9 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
       else note('Tick the files that are fine. Claude starts on them straight away; unticked files stay waiting.')
     }
     // Pause and Resume sit under Approve, so new proposals never hide them.
-    if (S.run === 'running') {
+    // Pause only while approved or building files remain; with everything written the run is over, whatever the flag says.
+    var runLeft = S.nodes.some(function (n) { return n.phase === 'approved' || n.phase === 'building' })
+    if (S.run === 'running' && runLeft) {
       var pz = el('button', 'btn o wide', '⏸ Pause'); pz.onclick = function () { post({ type: 'pause' }) }; A.appendChild(pz)
       if (!waiting.length) note('Claude is working. Follow it in the chat on the right. Pause blocks every edit until you resume.')
     } else if (S.run === 'paused') {

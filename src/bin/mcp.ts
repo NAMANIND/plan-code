@@ -10,7 +10,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { VIEWER_PORT, approvedPaths, markChanged, mergePlan, sameFile, dropWaiting } from '../core/state.js'
+import { VIEWER_PORT, approvedPaths, finishRun, markChanged, mergePlan, sameFile, dropWaiting } from '../core/state.js'
 import { maxRisk, riskFloor, similarFiles, symbolsIn, repoFiles, definedAt } from '../core/hints.js'
 import { viewerBuild } from '../core/build.js'
 import { applyPending, chatPaths, gateOffEverywhere, drainInbox, initChat, inboxSize, loadPlan, mirrorChat, readMeta, readPid, updatePlan, writeEntry } from '../core/store.js'
@@ -311,7 +311,11 @@ async function planNote(args: Args): Promise<string> {
 async function planChanged(args: Args): Promise<string> {
   const chat = chatFor(args)
   const p = clip(args.path, 400)
-  const s = await updatePlan(chat, cur => ({ ...cur, nodes: markChanged(cur.nodes, x => sameFile(x, p), clip(args.summary, 600)) }))
+  // When that was the last approved file, the run is over now: clear it here instead of waiting for the agent to stop.
+  const s = await updatePlan(chat, cur => {
+    const next = { ...cur, nodes: markChanged(cur.nodes, x => sameFile(x, p), clip(args.summary, 600)) }
+    return approvedPaths(next).length === 0 ? finishRun(next) : next
+  })
   const left = approvedPaths(s)
   const todo = s.nodes.filter(n => n.phase === 'proposed').map(n => n.path)
   if (left.length) return `noted. Approved files still to write: ${left.join(', ')}.`
@@ -355,6 +359,18 @@ async function plancode(args: Args): Promise<string> {
 }
 const HANDLERS: Record<string, (args: Args) => Promise<string>> = { propose_plan: proposePlan, wait_for_approval: waitForApproval, plan_note: planNote, plan_changed: planChanged, plan_reply: planReply, plancode }
 
+// The server's own description for the host. `icons` is how a host learns the logo (assets/logo.svg, built in as a data
+// URI so it works offline); a host that does not show server icons just ignores the extra fields.
+const LOGO_B64 =
+  'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAgMTIwIiB3aWR0aD0iMTIwIiBoZWlnaHQ9IjEyMCI+PHJlY3Qgd2lkdGg9IjEyMCIgaGVpZ2h0PSIxMjAiIHJ4PSIyNiIgZmlsbD0iI0MxNUYzQyIvPjxjaXJjbGUgY3g9IjYwIiBjeT0iMzQiIHI9IjkiIGZpbGw9IiNGQUY5RjUiLz48cGF0aCBkPSJNNjAgNDNWNTZNNjAgNTZIMzRWNzBNNjAgNTZIODZWNzAiIHN0cm9rZT0iI0ZBRjlGNSIgc3Ryb2tlLXdpZHRoPSI1IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48Y2lyY2xlIGN4PSIzNCIgY3k9IjgyIiByPSIxMCIgZmlsbD0iI0ZBRjlGNSIvPjxjaXJjbGUgY3g9Ijg2IiBjeT0iODIiIHI9IjEyIiBmaWxsPSIjMkIyOTI2Ii8+PHBhdGggZD0iTTgwIDgybDQgNCA4LTkiIHN0cm9rZT0iI0ZBRjlGNSIgc3Ryb2tlLXdpZHRoPSIzLjUiIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPgo='
+const SERVER_INFO = {
+  name: 'plan-code',
+  title: 'Plan Code',
+  version: '0.1.0',
+  websiteUrl: 'https://github.com/NAMANIND/plan-code',
+  icons: [{ src: `data:image/svg+xml;base64,${LOGO_B64}`, mimeType: 'image/svg+xml', sizes: ['any'] }],
+}
+
 // ---- JSON-RPC over stdio, one message per line ----
 let clientElicits = false // whether the host can show a native form for a server's question (MCP elicitation)
 const send = (m: unknown): boolean => process.stdout.write(JSON.stringify(m) + '\n')
@@ -364,7 +380,7 @@ async function handle(msg: any): Promise<unknown> {
   try {
     if (method === 'initialize') {
       clientElicits = !!params?.capabilities?.elicitation
-      return send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'plan-code', version: '0.1.0' } } })
+      return send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: SERVER_INFO } })
     }
     if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} })
     if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } })
