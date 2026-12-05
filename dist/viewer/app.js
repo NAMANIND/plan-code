@@ -1,3 +1,4 @@
+"use strict";
 ;
 (function () {
     var TOKEN = document.querySelector('meta[name="pg-token"]').content;
@@ -1521,4 +1522,3 @@
     setInterval(pollChats, 3000);
     start();
 })();
-export {};
