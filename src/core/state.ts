@@ -4,22 +4,24 @@
 // A plan is { active, manualOff?, goal, nodes, violations, log, qa, run?, lastBatch?, seen?, viewerUrl? }.
 // A node is { path, change, phase, intent, risk, ... } and moves proposed -> approved -> building -> done.
 
-export const hashOf = s => {
+import type { Action, ChatLine, Plan, PlanNode, RawMessage, RegEntry, ToolUse } from './types.js'
+
+export const hashOf = (s: string): string => {
   let h = 5381
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0
   return h.toString(16)
 }
 // One folder per chat: the project plus the session id, so two chats in one project never share a plan.
 // The folder keeps the "plan-gate-" prefix because the shared viewer only reads folders named that way.
-export const stateDir = (tmp, cwd, sid = '') => `${tmp.replace(/\/$/, '')}/plan-gate-${hashOf(sid ? cwd + '\0' + sid : cwd)}`
+export const stateDir = (tmp: string, cwd: string, sid = ''): string => `${tmp.replace(/\/$/, '')}/plan-gate-${hashOf(sid ? cwd + '\0' + sid : cwd)}`
 
-export const emptyPlan = () => ({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] })
+export const emptyPlan = (): Plan => ({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] })
 
 // ---- the registry: every chat writes one small entry, and the single viewer reads them all ----
-export const registryDir = tmp => `${tmp.replace(/\/$/, '')}/plan-gate-registry`
+export const registryDir = (tmp: string): string => `${tmp.replace(/\/$/, '')}/plan-gate-registry`
 export const ENTRY_MAX_AGE = 60_000 // a chat silent for longer than this is no longer running
-export const regEntry = (id, cwd, goal, dir, now) => ({ id, cwd, goal: String(goal).slice(0, 200), dir, seen: now })
-export function parseEntry(text) {
+export const regEntry = (id: string, cwd: string, goal: unknown, dir: string, now: number): RegEntry => ({ id, cwd, goal: String(goal).slice(0, 200), dir, seen: now })
+export function parseEntry(text: string): RegEntry | undefined {
   try {
     const e = JSON.parse(text)
     if (typeof e.id !== 'string' || typeof e.cwd !== 'string' || typeof e.dir !== 'string' || typeof e.seen !== 'number') return undefined
@@ -28,20 +30,20 @@ export function parseEntry(text) {
     return undefined
   }
 }
-export const isAlive = (e, now) => now - e.seen <= ENTRY_MAX_AGE
+export const isAlive = (e: RegEntry, now: number): boolean => now - e.seen <= ENTRY_MAX_AGE
 // History: a chat that is no longer running stays listed for a week, read-only. A closed chat writes seen 0 and a
 // crashed one just stops updating, so the time of its last real activity (its state file) is passed in too.
 export const HISTORY_MAX_AGE = 7 * 24 * 60 * 60 * 1000
-export const isRecent = (e, now, lastActive = 0) => now - Math.max(e.seen, lastActive) <= HISTORY_MAX_AGE
+export const isRecent = (e: RegEntry, now: number, lastActive = 0): boolean => now - Math.max(e.seen, lastActive) <= HISTORY_MAX_AGE
 // 'running' while it keeps writing its entry, 'ended' once silent or closed; undefined when too old to list.
-export function chatStatus(e, now, lastActive = 0) {
+export function chatStatus(e: RegEntry, now: number, lastActive = 0): 'running' | 'ended' | undefined {
   if (e.seen > 0 && isAlive(e, now)) return 'running'
   return isRecent(e, now, lastActive) ? 'ended' : undefined
 }
 
 // A short message the person typed that approves what is waiting: "Approved, go", "approve". Anything longer,
 // a question, or a message with a "but" or "wait" in it is just conversation. Messages from the tool never count.
-export function isApproval(text) {
+export function isApproval(text: unknown): boolean {
   const t = String(text).trim()
   if (!t || t.startsWith('[')) return false
   if (/\?/.test(t) || /\b(but|not|don'?t|wait|except|only|unless|never)\b/i.test(t)) return false
@@ -52,27 +54,27 @@ export function isApproval(text) {
 export const VIEWER_PORT = 1234
 
 // Anything the viewer sends is one line of plain text before it can reach the model.
-const clip = (s, n = 500) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
+const clip = (s: unknown, n = 500): string => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
 
-export const buildPrompt = paths =>
+export const buildPrompt = (paths: string[]): string =>
   `[plan-code] Build these approved files now: ${paths.map(p => clip(p, 200)).join(', ')}. Before each edit call plan_note with a one-line why. After each file is written, call plan_changed with one or two plain sentences on what you changed in it. Stay inside the plan; if you need another file, stop and ask. When they are all written, stop and say so.`
 
 // The files the person has approved and that are not written yet.
-export const approvedPaths = s => s.nodes.filter(n => n.phase === 'approved' || n.phase === 'building').map(n => n.path)
+export const approvedPaths = (s: Plan): string[] => s.nodes.filter(n => n.phase === 'approved' || n.phase === 'building').map(n => n.path)
 
 // The agent finished its turn during a run: the run is over and what it wrote counts as done.
 // Only once it has really started editing, so a turn that was already running when Approve was clicked does not end it.
-export function finishRun(s) {
+export function finishRun(s: Plan): Plan {
   if (s.run !== 'running') return s
   const building = s.nodes.filter(n => n.phase === 'building')
   if (building.length === 0 && s.nodes.some(n => n.phase === 'approved')) return s
   // A later run that was approved while this one was going is still to come, so the build stays on for it.
   const doneBatch = Math.max(0, ...building.map(n => n.batch ?? 0))
-  const isLater = n => n.phase === 'approved' && n.batch !== undefined && doneBatch > 0 && n.batch > doneBatch
+  const isLater = (n: PlanNode): boolean => n.phase === 'approved' && n.batch !== undefined && doneBatch > 0 && n.batch > doneBatch
   return {
     ...s,
     run: s.nodes.some(isLater) ? 'running' : undefined,
-    nodes: s.nodes.map(n => {
+    nodes: s.nodes.map((n): PlanNode => {
       // An approved file of this run that was never started goes back to waiting, so Approve shows again.
       if (n.phase === 'approved') return isLater(n) ? n : { ...n, phase: 'proposed', mark: undefined, batch: undefined }
       if (n.phase !== 'building') return n
@@ -85,13 +87,13 @@ export function finishRun(s) {
 
 // The agent stopped for good with approved files unwritten (it was asked to continue and did not): they go back to
 // waiting so Approve shows again, then the run ends the usual way for whatever it did write.
-export function abandonRun(s) {
-  const back = { ...s, nodes: s.nodes.map(n => (n.phase === 'approved' ? { ...n, phase: 'proposed', mark: undefined, batch: undefined } : n)) }
+export function abandonRun(s: Plan): Plan {
+  const back: Plan = { ...s, nodes: s.nodes.map((n): PlanNode => (n.phase === 'approved' ? { ...n, phase: 'proposed', mark: undefined, batch: undefined } : n)) }
   return back.run === 'running' ? finishRun(back) : back
 }
 
 // The agent says it changed a file: that file is done (unless a further ask is queued behind it; finishRun handles that one).
-export function markChanged(nodes, matches, summary) {
+export function markChanged(nodes: PlanNode[], matches: (p: string) => boolean, summary: unknown): PlanNode[] {
   return nodes.map(n => {
     if (!matches(n.path)) return n
     const finished = (n.phase === 'approved' || n.phase === 'building') && n.mark !== 'queued'
@@ -101,17 +103,17 @@ export function markChanged(nodes, matches, summary) {
 
 // Each Approve click is a run, and its files carry that run's number. The oldest run still going is the active one;
 // a file from a later run waits behind it (the viewer shows that as Queued).
-const going = n => n.phase === 'approved' || n.phase === 'building'
-export function activeBatch(nodes) {
-  const b = nodes.filter(n => going(n) && n.batch !== undefined).map(n => n.batch)
+const going = (n: PlanNode): boolean => n.phase === 'approved' || n.phase === 'building'
+export function activeBatch(nodes: PlanNode[]): number | undefined {
+  const b = nodes.filter(n => going(n) && n.batch !== undefined).map(n => n.batch as number)
   return b.length ? Math.min(...b) : undefined
 }
-export function isQueuedRun(nodes, n) {
+export function isQueuedRun(nodes: PlanNode[], n: PlanNode): boolean {
   const a = activeBatch(nodes)
   return going(n) && n.batch !== undefined && a !== undefined && n.batch > a
 }
 // Files being started that have no run number yet get the next one.
-function stamp(s, nodes, pick) {
+function stamp(s: Plan, nodes: PlanNode[], pick: (n: PlanNode) => boolean): { nodes: PlanNode[]; lastBatch: number | undefined } {
   const batch = (s.lastBatch ?? 0) + 1
   let used = false
   const out = nodes.map(n => {
@@ -128,14 +130,14 @@ function stamp(s, nodes, pick) {
 //    A finished file proposed again goes back to waiting, marked 'again'. A file being written keeps going,
 //    and the new ask is added to its note. Waiting files the proposal leaves out disappear.
 // A gate the person turned off stays off: a proposal is stored for them to look at, never switches enforcement back on.
-const key = p => p.replace(/^\.\//, '')
-export function mergePlan(s, goal, incoming) {
+const key = (p: string): string => p.replace(/^\.\//, '')
+export function mergePlan(s: Plan, goal: string, incoming: PlanNode[]): { state: Plan; notes: string[] } {
   const fresh = (!s.active && !s.manualOff) || s.nodes.length === 0 || s.nodes.every(n => n.phase === 'done')
   if (fresh) return { state: { ...s, active: s.manualOff ? false : true, goal, violations: [], nodes: incoming.map(n => ({ ...n, mark: undefined })) }, notes: [] }
   const inc = new Map(incoming.map(n => [key(n.path), n]))
   const seen = new Set()
-  const notes = []
-  const nodes = []
+  const notes: string[] = []
+  const nodes: PlanNode[] = []
   for (const n of s.nodes) {
     const k = key(n.path)
     const next = inc.get(k)
@@ -164,11 +166,11 @@ export function mergePlan(s, goal, incoming) {
 }
 
 // ---- the chat, as the viewer shows it ----
-const baseName = p => String(p ?? '').split('/').pop() ?? ''
+const baseName = (p: unknown): string => String(p ?? '').split('/').pop() ?? ''
 const OWN = /^mcp__(?:plugin_plan-code_plan-code|plan-code|plan-gate)__/
-function toolLine(t) {
+function toolLine(t: ToolUse): { verb: string; text: string } | undefined {
   const name = t.tool ?? ''
-  const input = t.input ?? {}
+  const input: Record<string, unknown> = t.input ?? {}
   const file = baseName(input.file_path ?? input.notebook_path ?? input.path)
   if (name === 'Edit' || name === 'MultiEdit' || name === 'NotebookEdit') return { verb: 'edit', text: file }
   if (name === 'Write') return { verb: 'write', text: file }
@@ -180,8 +182,8 @@ function toolLine(t) {
 }
 // Raw messages ({ role, text?, toolUses? }) in, at most `max` short lines out: text (trimmed) and one line per tool use.
 // A message that starts with "<" is the engine's own bookkeeping, not conversation, and is skipped.
-export function chatLines(messages, max = 120) {
-  const out = []
+export function chatLines(messages: RawMessage[], max = 120): ChatLine[] {
+  const out: ChatLine[] = []
   for (const m of messages) {
     const text = String(m.text ?? '').trim()
     if (text && !text.startsWith('<')) out.push({ role: m.role === 'user' ? 'user' : 'claude', text: text.length > 1500 ? text.slice(0, 1500) + '…' : text })
@@ -193,8 +195,8 @@ export function chatLines(messages, max = 120) {
   return out.slice(-max)
 }
 
-export function parseActions(text) {
-  const out = []
+export function parseActions(text: string): Action[] {
+  const out: Action[] = []
   for (const line of text.split('\n')) {
     if (!line.trim()) continue
     try {
@@ -209,7 +211,7 @@ export function parseActions(text) {
 
 // One click from the viewer, applied to the plan. Pure: the caller writes the state and delivers the prompt.
 // Returns { state, prompt? }.
-export function applyAction(s, a) {
+export function applyAction(s: Plan, a: Action): { state: Plan; prompt?: string } {
   switch (a.type) {
     case 'remove':
       return { state: { ...s, nodes: s.nodes.filter(n => n.path !== a.path) } }
@@ -277,8 +279,8 @@ export function applyAction(s, a) {
       // One click: approve the chosen files and start on exactly them. With no list, every waiting file.
       // A file that is not chosen stays waiting.
       const chosen = a.paths && a.paths.length > 0 ? new Set(a.paths) : undefined
-      const wanted = n => !chosen || chosen.has(n.path)
-      const approved = s.nodes.map(n => (n.phase === 'proposed' && wanted(n) ? { ...n, phase: 'approved', mark: undefined } : n))
+      const wanted = (n: PlanNode): boolean => !chosen || chosen.has(n.path)
+      const approved = s.nodes.map((n): PlanNode => (n.phase === 'proposed' && wanted(n) ? { ...n, phase: 'approved', mark: undefined } : n))
       const paths = approved.filter(n => going(n) && wanted(n)).map(n => n.path)
       if (paths.length === 0) return { state: s }
       // Everything started by this click is one run, with the next run number.
@@ -290,7 +292,7 @@ export function applyAction(s, a) {
       if (!text) return { state: s }
       const where = a.path ? ` about ${clip(a.path, 200)}` : ''
       return {
-        state: { ...s, qa: [...s.qa, { role: 'user', text }].slice(-100) },
+        state: { ...s, qa: [...s.qa, { role: 'user' as const, text }].slice(-100) },
         prompt: `[plan-code] Question from the Plan Code viewer${where}: ${text} Answer briefly in chat and also post the same answer to the viewer with plan_reply.`,
       }
     }
@@ -300,10 +302,10 @@ export function applyAction(s, a) {
 }
 
 // ---- files that match a plan node ----
-const norm = p => p.replace(/^\.\//, '')
-export const sameFile = (node, file) => file === norm(node) || file.endsWith('/' + norm(node))
+const norm = (p: string): string => p.replace(/^\.\//, '')
+export const sameFile = (node: string, file: string): boolean => file === norm(node) || file.endsWith('/' + norm(node))
 // Several nodes can match one file (duplicates): an approved one wins over a proposed one.
-export const findNode = (s, file) => {
+export const findNode = (s: Plan, file: string): PlanNode | undefined => {
   const hits = s.nodes.filter(n => sameFile(n.path, file))
   return hits.find(n => n.phase === 'approved' || n.phase === 'building') ?? hits[0]
 }

@@ -6,3 +6,5 @@
 # Claude Code local files: never commit
 .claude/
 CLAUDE.local.md
+node_modules/
+dist/test/

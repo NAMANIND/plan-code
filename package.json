@@ -4,8 +4,17 @@
   "description": "Review the file-tree plan before an AI agent writes code. Local MCP server plus hooks and a local viewer.",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "build": "tsc -p . && mkdir -p dist/viewer && cp src/viewer/index.html dist/viewer/index.html",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.6.3"
   }
 }

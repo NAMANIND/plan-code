@@ -1,26 +1,76 @@
-// Plan Code viewer page. Plain browser JS, no build step.
+// Plan Code viewer page: TypeScript compiled to plain browser JS (dist/viewer/app.js).
 // Data: GET /state, /tree, /file, /diff, /chat (+ live /events). Clicks go out as POST /action; edits as POST /save.
-(function () {
-  var TOKEN = document.querySelector('meta[name="pg-token"]').content
-  var S = { active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }
-  var ROOT = '', REPO = '', TREE = [], GIT = false
-  var FILES = {} // rel -> { exists, lines, eol, mtime, adds, hadBaseline }
-  var DIFFS = {} // rel -> { ops, adds, dels, hadBaseline, exists }
-  var EDIT = {} // rel -> { text, base, dirty, conflict, serverMtime, saving }
-  var CHAT = [] // the session's conversation, mirrored by the plugin
+interface PNode {
+  path: string
+  change: string
+  phase: string
+  intent: string
+  risk: string
+  mark?: string
+  queued?: string
+  batch?: number
+  did?: string
+  why?: string
+  reuse?: string
+  signatures?: string[]
+  dependsOn?: string[]
+  hints?: string[]
+  riskNote?: string
+}
+interface PViolation { id: string; path: string; tool?: string }
+interface PState {
+  active: boolean
+  goal: string
+  nodes: PNode[]
+  violations: PViolation[]
+  log: { path: string; why: string }[]
+  qa: { role: string; text: string }[]
+  run?: string
+  title?: string
+  ended?: boolean
+  [k: string]: unknown
+}
+interface Entry { rel: string; node?: PNode; viol?: PViolation; phase: string; change: string; risk: string }
+interface TreeEntry { n: string; d?: TreeEntry[] }
+interface FileData { exists: boolean; lines: string[]; eol?: boolean; mtime: number; adds: boolean[]; hadBaseline: boolean; note?: string; rel?: string }
+interface DiffOp extends Array<any> { 0: string }
+interface DiffData { ops: DiffOp[]; adds: number; dels: number; hadBaseline: boolean; exists: boolean; isNew?: boolean }
+interface EditState { text: string; base: string; dirty?: boolean; conflict?: boolean; serverMtime?: number; saving?: boolean; error?: string }
+interface ChatMsg { role: string; text: string; verb?: string }
+interface Dot { g: string; cls: string; t: string; pill?: boolean }
+
+;(function () {
+  var TOKEN = (document.querySelector('meta[name="pg-token"]') as HTMLMetaElement).content
+  var S: PState = { active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }
+  var ROOT = '', REPO = '', TREE: TreeEntry[] = [], GIT = false
+  var FILES: Record<string, FileData> = {}
+  var DIFFS: Record<string, DiffData> = {}
+  var EDIT: Record<string, EditState> = {}
+  var CHAT: ChatMsg[] = [] // the session's conversation, mirrored by the plugin
   var CHATSTATE = { working: false, since: 0 } // whether Claude is mid-turn, and since when
   // Several files can be open as tabs. ui.sel says which waiting files are ticked: ticked unless it is set to false.
-  var ui = { view: 'tree', file: '', tabs: [], sel: {}, dirs: {}, local: [], tg: {}, aboutPick: {}, primary: null, live: false }
-  var prevPhase = {}
+  var ui = {
+    view: 'tree',
+    file: '',
+    tabs: [] as string[],
+    sel: {} as Record<string, boolean>,
+    dirs: {} as Record<string, boolean>,
+    local: [] as { role: string; text: string }[],
+    tg: {} as Record<string, boolean>,
+    aboutPick: {} as Record<string, string>,
+    primary: null as (() => void) | null,
+    live: false
+  }
+  var prevPhase: Record<string, string> = {}
   var prevGoal = ''
-  var CH = {}, ALL = new Set()
+  var CH: Record<string, Entry> = {}, ALL = new Set<string>()
 
   // ---- settings: kept in this browser only, in one entry ----
   var SKEY = 'plan-gate-settings'
-  var SET = { theme: 'light', autosave: true, chatOpen: true }
+  var SET: { theme: string; autosave: boolean; chatOpen: boolean } = { theme: 'light', autosave: true, chatOpen: true }
   try {
-    var rawSet = JSON.parse(localStorage.getItem(SKEY) || '{}')
-    try { var srv = JSON.parse(document.querySelector('meta[name="pg-settings"]').content); for (var sk in srv) rawSet[sk] = srv[sk] } catch (e) { /* no saved settings on disk yet */ }
+    var rawSet: Record<string, any> = JSON.parse(localStorage.getItem(SKEY) || '{}')
+    try { var srv = JSON.parse((document.querySelector('meta[name="pg-settings"]') as HTMLMetaElement).content); for (var sk in srv) rawSet[sk] = srv[sk] } catch (e) { /* no saved settings on disk yet */ }
     if (rawSet.theme === 'light' || rawSet.theme === 'dark' || rawSet.theme === 'system') SET.theme = rawSet.theme
     if (typeof rawSet.autosave === 'boolean') SET.autosave = rawSet.autosave
     if (typeof rawSet.chatOpen === 'boolean') SET.chatOpen = rawSet.chatOpen
@@ -37,30 +87,30 @@
   function applySettings() {
     applyTheme()
     document.documentElement.classList.toggle('panel-hidden', !SET.chatOpen)
-    document.querySelectorAll('#themeseg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.theme === SET.theme)) })
-    document.getElementById('autosw').setAttribute('aria-checked', String(SET.autosave))
+    document.querySelectorAll<HTMLElement>('#themeseg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.theme === SET.theme)) })
+    document.getElementById('autosw')!.setAttribute('aria-checked', String(SET.autosave))
   }
-  var ASAVE = {} // rel -> autosave timer
+  var ASAVE: Record<string, number> = {} // rel -> autosave timer
 
   // Which chat this page is looking at: ?s= in the address, else the last one used. Every request carries it,
   // so each browser tab can show a different chat or project.
   var LASTKEY = 'plan-gate-last-chat'
   var SID = new URLSearchParams(location.search).get('s') || ''
   // No ?s= in the address: let the server pick the chat that was most recently active, not a remembered one.
-  function withChat(u) { return u + (u.indexOf('?') < 0 ? '?' : '&') + 't=' + TOKEN + (SID ? '&s=' + encodeURIComponent(SID) : '') }
-  function api(u, o) {
+  function withChat(u: string): string { return u + (u.indexOf('?') < 0 ? '?' : '&') + 't=' + TOKEN + (SID ? '&s=' + encodeURIComponent(SID) : '') }
+  function api(u: string, o?: RequestInit): Promise<any> {
     return fetch(withChat(u), o).then(function (r) { return r.json() })
   }
-  function post(a) {
+  function post(a: Record<string, unknown>): Promise<any> {
     return api('/action', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a) })
   }
-  function $(id) { return document.getElementById(id) }
-  function el(t, c, h) { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e }
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }
+  function $<T extends HTMLElement = HTMLElement>(id: string): T { return document.getElementById(id) as T }
+  function el<K extends keyof HTMLElementTagNameMap>(t: K, c?: string, h?: string | null): HTMLElementTagNameMap[K] { var e = document.createElement(t); if (c) e.className = c; if (h != null) e.innerHTML = h; return e }
+  function esc(s: unknown): string { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }
 
   // ---- tiny syntax colouring ----
   var RX = /(\/\/.*$|#.*$)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|\b(import|export|from|const|return|function|if|else|new|async|await|type|let|for|default|class|def|interface)\b|\b(\d[\d_]*)\b/g
-  function hl(s) {
+  function hl(s: string) {
     var o = '', i = 0, m
     RX.lastIndex = 0
     while ((m = RX.exec(s))) {
@@ -72,19 +122,19 @@
     }
     return o + esc(s.slice(i))
   }
-  function icon(name) { var e = name.split('.').pop(); return ({ ts: 'TS', tsx: 'TSX', js: 'JS', mjs: 'JS', json: '{ }', md: 'M↓', sql: 'SQL', html: '<>', css: 'CSS' })[e] || '·' }
+  function icon(name: string): string { var e = name.split('.').pop(); return (({ ts: 'TS', tsx: 'TSX', js: 'JS', mjs: 'JS', json: '{ }', md: 'M↓', sql: 'SQL', html: '<>', css: 'CSS' }) as Record<string, string>)[e as string] || '·' }
 
   // Filled triangles for folders, thin angle chevrons for sections: the same two shapes as the editor's own explorer.
-  function triHtml(open) {
+  function triHtml(open: boolean) {
     return '<span class="tri"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="' + (open ? 'M3 5.5h10L8 11.5z' : 'M5.5 3v10L11.5 8z') + '"/></svg></span>'
   }
-  function chevSvg(dir) {
+  function chevSvg(dir: 'up' | 'down' | 'left' | 'right') {
     var d = { up: 'M3.5 10l4.5-4.5L12.5 10', down: 'M3.5 6l4.5 4.5L12.5 6', left: 'M10 3.5L5.5 8 10 12.5', right: 'M6 3.5L10.5 8 6 12.5' }[dir]
     return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="' + d + '" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   }
 
   // One mark per state, each with its own colour and a hover label. The legend in the page explains them.
-  var STATUS = {
+  var STATUS: Record<string, { g: string; t: string }> = {
     proposed: { g: '○', t: 'Waiting for your review' },
     approved: { g: '●', t: 'Approved: Claude may write it' },
     building: { g: '●', t: 'Claude is writing it now' },
@@ -98,19 +148,19 @@
   var CLOCK = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.6V8l2.3 1.4"/></svg>'
   // A small v2 badge: this file was written, and another change to it is waiting.
   var V2 = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="3.2" width="13" height="9.6" rx="2.4" stroke-width="1.5"/><path d="M4.2 6.1l1.5 3.8 1.5-3.8" stroke-width="1.4"/><path d="M8.9 6.9a1.3 1.3 0 0 1 2.4.7c0 1-1.2 1.4-2.4 2.3h2.6" stroke-width="1.4"/></svg>'
-  function goingNode(n) { return n.phase === 'approved' || n.phase === 'building' }
+  function goingNode(n: PNode) { return n.phase === 'approved' || n.phase === 'building' }
   function activeRun() {
     var b = S.nodes.filter(function (n) { return goingNode(n) && typeof n.batch === 'number' }).map(function (n) { return n.batch })
-    return b.length ? Math.min.apply(null, b) : undefined
+    return b.length ? Math.min.apply(null, b as number[]) : undefined
   }
-  function inLaterRun(n) { var a = activeRun(); return goingNode(n) && typeof n.batch === 'number' && a !== undefined && n.batch > a }
-  function isQueued(c) { return !!(c && c.node && (c.node.mark === 'queued' || inLaterRun(c.node))) }
+  function inLaterRun(n: PNode) { var a = activeRun(); return goingNode(n) && typeof n.batch === 'number' && a !== undefined && n.batch > a }
+  function isQueued(c: Entry | undefined) { return !!(c && c.node && (c.node.mark === 'queued' || inLaterRun(c.node))) }
   // The files this one needs written first that are not done yet.
-  function waitingOn(c) {
+  function waitingOn(c: Entry) {
     if (!c.node || !c.node.dependsOn) return []
     return c.node.dependsOn.map(function (d) { return resolve(d) }).filter(function (rel) { return CH[rel] && CH[rel].phase !== 'done' && rel !== c.rel })
   }
-  function dotFor(c) {
+  function dotFor(c: Entry) {
     var ph = c.phase, mk = c.node && c.node.mark
     if (ph === 'proposed' && mk === 'again') return { g: V2, cls: 'again', t: 'Waiting: another change to a file Claude already wrote' }
     if (ph === 'proposed' && mk === 'new') return { g: '○', cls: 'proposed', t: 'Waiting for your review: Claude added this file to the plan' }
@@ -128,30 +178,30 @@
     var s = STATUS[ph] || { g: '·', t: ph }
     return { g: s.g, cls: ph, t: s.t }
   }
-  var RISK_LABEL = { low: 'low', medium: 'med', high: 'high' }
-  var RISK_HINT = { low: 'Low risk: small and easy to undo', medium: 'Medium risk: shared code, look closer', high: 'High risk: database, auth, dependencies or CI' }
+  var RISK_LABEL: Record<string, string> = { low: 'low', medium: 'med', high: 'high' }
+  var RISK_HINT: Record<string, string> = { low: 'Low risk: small and easy to undo', medium: 'Medium risk: shared code, look closer', high: 'High risk: database, auth, dependencies or CI' }
 
   // ---- plan -> entries keyed by repo-relative path ----
-  function norm(p) {
+  function norm(p: string) {
     p = String(p).replace(/^\.\//, '')
     if (ROOT && p.indexOf(ROOT + '/') === 0) p = p.slice(ROOT.length + 1)
     return p
   }
-  function resolve(p) {
+  function resolve(p: string) {
     var q = norm(p)
     if (ALL.has(q)) return q
-    var hits = []
+    var hits: string[] = []
     ALL.forEach(function (f) { if (f.slice(-(q.length + 1)) === '/' + q) hits.push(f) })
     return hits.length === 1 ? hits[0] : q
   }
-  function listFiles(tree, prefix, out) {
+  function listFiles(tree: TreeEntry[], prefix: string, out: Set<string>) {
     tree.forEach(function (e) {
       var p = prefix ? prefix + '/' + e.n : e.n
       if (e.d) listFiles(e.d, p, out); else out.add(p)
     })
     return out
   }
-  var PRI = { approved: 3, building: 3, proposed: 2, done: 1 }
+  var PRI: Record<string, number> = { approved: 3, building: 3, proposed: 2, done: 1 }
   function derive() {
     ALL = listFiles(TREE, '', new Set())
     CH = {}
@@ -167,51 +217,51 @@
       if (!CH[rel]) CH[rel] = { rel: rel, viol: v, phase: 'blocked', change: 'modify', risk: 'high' }
     })
   }
-  function withPlanned(tree) {
+  function withPlanned(tree: TreeEntry[]) {
     var copy = JSON.parse(JSON.stringify(tree))
     Object.keys(CH).forEach(function (rel) {
       if (ALL.has(rel)) return
       var parts = rel.split('/'), level = copy
       parts.forEach(function (name, i) {
         var last = i === parts.length - 1
-        var hit = level.filter(function (e) { return e.n === name })[0]
+        var hit: TreeEntry | undefined = level.filter(function (e: TreeEntry) { return e.n === name })[0]
         if (!hit) { hit = last ? { n: name } : { n: name, d: [] }; level.push(hit) }
         if (!last) level = hit.d
       })
     })
     return copy
   }
-  function dirCount(dir) { return Object.keys(CH).filter(function (r) { return r.indexOf(dir + '/') === 0 }).length }
-  function isOpenDir(p) { return ui.dirs[p] !== undefined ? ui.dirs[p] : dirCount(p) > 0 }
-  function reusedBy(rel) {
+  function dirCount(dir: string) { return Object.keys(CH).filter(function (r) { return r.indexOf(dir + '/') === 0 }).length }
+  function isOpenDir(p: string) { return ui.dirs[p] !== undefined ? ui.dirs[p] : dirCount(p) > 0 }
+  function reusedBy(rel: string) {
     var base = rel.split('/').pop()
     return Object.keys(CH).filter(function (k) {
       var n = CH[k].node
-      return k !== rel && n && n.reuse && (n.reuse.indexOf(rel) > -1 || (base.length > 5 && n.reuse.indexOf(base) > -1))
+      return k !== rel && n && n.reuse && (n.reuse.indexOf(rel) > -1 || (base!.length > 5 && n.reuse.indexOf(base!) > -1))
     })[0]
   }
   function changedList() { return Object.keys(CH).sort() }
-  function isTicked(rel) { return ui.sel[rel] !== false }
+  function isTicked(rel: string) { return ui.sel[rel] !== false }
 
   // ---- files and diffs ----
-  function loadFile(rel) {
+  function loadFile(rel: string) {
     return api('/file?path=' + encodeURIComponent(rel)).then(function (d) { FILES[rel] = d; if (ui.file === rel) renderEditor() }).catch(function () {})
   }
-  function loadDiff(rel) {
+  function loadDiff(rel: string) {
     return api('/diff?path=' + encodeURIComponent(rel)).then(function (d) { DIFFS[rel] = d; renderTree(); if (ui.file === rel) renderEditor() }).catch(function () {})
   }
   // ---- phones: two pages, Files and File, and the chat as a sheet that starts closed ----
   var phoneQuery = window.matchMedia('(max-width: 720px)')
-  function setPage(p) {
+  function setPage(p: string) {
     document.body.dataset.mp = p
-    document.querySelectorAll('#mtabs button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.p === p)) })
+    document.querySelectorAll<HTMLElement>('#mtabs button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.p === p)) })
   }
-  function setSheet(open) {
+  function setSheet(open: boolean) {
     document.body.classList.toggle('sheet-open', open)
     $('mbar').setAttribute('aria-expanded', String(open))
     $('mbarhint').textContent = open ? 'Tap to close' : 'Tap to open the chat'
   }
-  function openFile(rel) {
+  function openFile(rel: string) {
     if (phoneQuery.matches) setPage('file') // tapping a file on a phone shows it
     if (ui.tabs.indexOf(rel) < 0) ui.tabs.push(rel)
     ui.file = rel
@@ -219,8 +269,8 @@
     if (CH[rel] && !DIFFS[rel]) loadDiff(rel)
     render()
   }
-  function isDirty(rel) { return !!(EDIT[rel] && EDIT[rel].dirty) }
-  function closeTab(rel) {
+  function isDirty(rel: string) { return !!(EDIT[rel] && EDIT[rel].dirty) }
+  function closeTab(rel: string) {
     if (isDirty(rel) && !window.confirm('Discard your unsaved changes to ' + rel + '?')) return
     delete EDIT[rel]
     var i = ui.tabs.indexOf(rel)
@@ -230,9 +280,9 @@
   }
 
   // ---- editing: type in the editor, Cmd or Ctrl+S saves ----
-  function markDirty(rel, text) {
+  function markDirty(rel: string, text: string) {
     var d = FILES[rel]
-    var st = EDIT[rel] || (EDIT[rel] = { base: d.lines.join('\n') })
+    var st = EDIT[rel] || (EDIT[rel] = { text: '', base: d.lines.join('\n') })
     st.text = text
     st.dirty = text !== st.base
     renderBar()
@@ -241,16 +291,16 @@
   }
   // Autosave: 900 ms after the person stops typing. Only hand edits come through here, and a file that
   // changed on disk is never overwritten: it stays in the conflict state until the person chooses.
-  function scheduleAutosave(rel) {
-    clearTimeout(ASAVE[rel])
+  function scheduleAutosave(rel: string) {
+    window.clearTimeout(ASAVE[rel])
     var st = EDIT[rel]
     if (!SET.autosave || !st || !st.dirty || st.conflict) return
-    ASAVE[rel] = setTimeout(function () { save(rel) }, 900)
+    ASAVE[rel] = window.setTimeout(function () { save(rel) }, 900)
   }
-  function save(rel, force) {
+  function save(rel: string, force?: boolean) {
     var st = EDIT[rel], d = FILES[rel]
     if (!st || !d || st.saving) return
-    clearTimeout(ASAVE[rel])
+    window.clearTimeout(ASAVE[rel])
     st.saving = true
     var sent = st.text
     api('/save', {
@@ -276,13 +326,13 @@
   })
 
   // ---- explorer ----
-  function stat(rel) {
+  function stat(rel: string) {
     var d = DIFFS[rel]
     if (!d || !d.hadBaseline || !(d.adds + d.dels)) return null
     return el('span', 'dstat', '<span class="da">+' + d.adds + '</span> <span class="dd">−' + d.dels + '</span>')
   }
   function dirtyDot() { var d = el('span', 'dot', ''); d.title = 'Unsaved changes'; return d }
-  function changedRow(rel, label, depth, diffMode) {
+  function changedRow(rel: string, label: string, depth: number, diffMode?: boolean) {
     var c = CH[rel], ph = c.phase
     var cls = 'row ' + (ph === 'blocked' ? 'n-block' : 'n-' + c.change) + (ui.file === rel ? ' act' : '')
     var r = el('div', cls); r.tabIndex = 0; r.setAttribute('role', 'button')
@@ -314,7 +364,7 @@
     r.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFile(rel) } }
     return r
   }
-  function treeNode(n, path, depth, host) {
+  function treeNode(n: TreeEntry, path: string, depth: number, host: HTMLElement) {
     var full = path ? path + '/' + n.n : n.n
     if (n.d) {
       var open = isOpenDir(full), cnt = dirCount(full)
@@ -345,11 +395,11 @@
     var T = $('tree'); T.innerHTML = ''
     if (ui.view === 'tree') {
       // The folder name lives in the panel header, so the first layer starts flush at the left edge.
-      withPlanned(TREE).forEach(function (n) { treeNode(n, '', 0, T) })
+      withPlanned(TREE).forEach(function (n: TreeEntry) { treeNode(n, '', 0, T) })
       return
     }
     // Diff view: only the files in the plan, grouped by folder, with how much each one changed.
-    var groups = {}
+    var groups: Record<string, string[]> = {}
     Object.keys(CH).forEach(function (rel) { var d = rel.indexOf('/') < 0 ? '.' : rel.slice(0, rel.lastIndexOf('/')); (groups[d] = groups[d] || []).push(rel) })
     var keys = Object.keys(groups).sort()
     if (!keys.length) T.appendChild(el('div', 'empty', 'No plan yet. Ask Claude for a change and its files appear here.'))
@@ -360,7 +410,7 @@
   }
 
   // ---- editor ----
-  function viewOf(rel) {
+  function viewOf(rel: string) {
     var c = CH[rel], d = FILES[rel]
     if (!d) return { rows: [{ k: '', t: 'Loading…' }] }
     if (c && !d.exists && (c.phase === 'proposed' || c.phase === 'approved' || c.phase === 'blocked')) {
@@ -371,18 +421,18 @@
     return { rows: d.lines.map(function (t, i) { return { k: c && d.adds[i] ? 'add' : '', t: t } }), cursor: c && c.phase === 'building' }
   }
   // A file is editable when it exists, is plain text, and Claude is not writing it right now.
-  function isEditable(rel) {
+  function isEditable(rel: string) {
     var d = FILES[rel], c = CH[rel]
     return !!(d && d.exists && !d.note && !(c && c.phase === 'building'))
   }
   // The diff in the editor: old and new line numbers, removed lines in red, added in green, the rest folded.
-  function renderDiff(rel, C) {
+  function renderDiff(rel: string, C: HTMLElement) {
     var d = DIFFS[rel]
     if (!d) { C.appendChild(el('div', 'empty', 'Loading the diff…')); return true }
     if (!d.hadBaseline || !d.exists) return false // nothing to compare yet: show the file instead
     if (!(d.adds + d.dels)) { C.appendChild(el('div', 'empty', 'No changes yet. Claude has not edited this file.')); return true }
     C.appendChild(el('div', 'dsum', '<span class="da">+' + d.adds + '</span> <span class="dd">−' + d.dels + '</span> ' + (d.isNew ? 'new file' : 'against the file before Claude touched it')))
-    d.ops.forEach(function (o) {
+    d.ops.forEach(function (o: DiffOp) {
       var kind = o[0]
       var row = el('div', 'ln ' + (kind === '+' ? 'add' : kind === '-' ? 'del' : kind === '~' ? 'hunk' : ''))
       if (kind === '~') { row.appendChild(el('span', 't', '⋯ ' + o[1] + ' unchanged lines')); C.appendChild(row); return }
@@ -395,7 +445,7 @@
     return true
   }
   // The editable view: a transparent text area over the coloured text, so typing feels like any editor.
-  function renderEditable(rel, C) {
+  function renderEditable(rel: string, C: HTMLElement) {
     var d = FILES[rel], st = EDIT[rel]
     var wrap = el('div', 'edwrap'), gut = el('div', 'gut'), col = el('div', 'edcol'), pre = el('pre', ''), ta = el('textarea', '')
     ta.value = st ? st.text : d.lines.join('\n')
@@ -429,7 +479,7 @@
       var pc = CH[p]
       var t = el('div', 'tab' + (p === rel ? ' on' : '')); t.tabIndex = 0; t.setAttribute('role', 'tab'); t.title = p
       t.appendChild(el('span', 'ico', icon(p)))
-      var nm = el('span', ''); nm.textContent = p.split('/').pop(); t.appendChild(nm)
+      var nm = el('span', ''); nm.textContent = p.split('/').pop() ?? ''; t.appendChild(nm)
       if (pc && pc.phase === 'building') t.appendChild(el('span', 'st st-building', '●'))
       if (isDirty(p)) t.appendChild(dirtyDot())
       var x = el('button', 'x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Close ' + p)
@@ -440,7 +490,7 @@
     })
     B.appendChild(tabs)
     // The open file's tab is always in view, so there is no scrolling along the strip to find it.
-    var on = tabs.querySelector('.tab.on')
+    var on = tabs.querySelector<HTMLElement>('.tab.on')
     if (on) tabs.scrollLeft = Math.max(0, on.offsetLeft - (tabs.clientWidth - on.offsetWidth) / 2)
     if (!rel) return
 
@@ -450,7 +500,7 @@
     var crumb = el('div', 'crumb'); crumb.title = rel
     var parts = rel.split('/'), nameOnly = parts.pop()
     var bdi = el('bdi', '', ''); bdi.appendChild(document.createTextNode(parts.length ? parts.join(' › ') + ' › ' : ''))
-    var nb = el('b', ''); nb.textContent = nameOnly; bdi.appendChild(nb); crumb.appendChild(bdi); R.appendChild(crumb)
+    var nb = el('b', ''); nb.textContent = nameOnly ?? null; bdi.appendChild(nb); crumb.appendChild(bdi); R.appendChild(crumb)
 
     // Problems are the only words here.
     var problem = ''
@@ -463,7 +513,7 @@
     if (c && list.length > 1) {
       var i = list.indexOf(rel)
       var nav = el('div', 'rb-nav')
-      var mk = function (d, to, label) {
+      var mk = function (d: 'up' | 'down' | 'left' | 'right', to: number, label: string) {
         var b = el('button', ''); b.type = 'button'; b.innerHTML = chevSvg(d); b.title = label; b.setAttribute('aria-label', label)
         b.onclick = function () { openFile(list[(i + to + list.length) % list.length]) }; nav.appendChild(b)
       }
@@ -477,7 +527,7 @@
     if (c && c.node && !(st && (st.conflict || st.dirty))) R.appendChild(whyCard(c.node))
 
     var acts = el('div', 'rb-act')
-    function btn(label, cls, fn, kbd) {
+    function btn(label: string, cls: string, fn: () => void, kbd?: string) {
       var b = el('button', 'btn ' + cls); b.type = 'button'; b.textContent = label
       if (kbd) b.appendChild(el('span', 'kbd', kbd))
       b.onclick = fn; acts.appendChild(b)
@@ -490,31 +540,31 @@
       ui.primary = function () { save(rel) }
       btn('Save', 'p', ui.primary, '⌘S')
     } else if (c && c.phase === 'proposed') {
-      btn('Remove', 'u', function () { post({ type: 'remove', path: c.node.path }) })
+      btn('Remove', 'u', function () { post({ type: 'remove', path: c.node!.path }) })
       // Approving one file starts Claude on that one file straight away, the same as the footer does for the ticked ones.
-      ui.primary = function () { post({ type: 'approveBuild', paths: [c.node.path] }) }
+      ui.primary = function () { post({ type: 'approveBuild', paths: [c.node!.path] }) }
       btn('Approve', 'p', ui.primary, '⌘⏎')
     } else if (c && c.phase === 'blocked') {
-      btn('Reject', 'u', function () { post({ type: 'rejectViolation', id: c.viol.id }) })
-      ui.primary = function () { post({ type: 'addViolation', id: c.viol.id }) }
+      btn('Reject', 'u', function () { post({ type: 'rejectViolation', id: c.viol!.id }) })
+      ui.primary = function () { post({ type: 'addViolation', id: c.viol!.id }) }
       btn('Add to plan', 'p', ui.primary, '⌘⏎')
     }
     if (acts.childNodes.length) R.appendChild(acts)
     if (R.childNodes.length) B.appendChild(R)
   }
   // The card behind "Why?": opens on hover, on keyboard focus, or when clicked (which keeps it open for touch screens).
-  function whyCard(n) {
+  function whyCard(n: PNode) {
     var w = el('div', 'why')
     var b = el('button', 'whyb', 'Why?'); b.type = 'button'; b.setAttribute('aria-haspopup', 'true')
     var card = el('div', 'whycard'); card.setAttribute('role', 'tooltip')
-    function row(label, text) {
+    function row(label: string, text: string) {
       if (!text) return
       var r = el('div', 'wrow'); r.appendChild(el('b', '', label)); var p = el('p', ''); p.textContent = text; r.appendChild(p); card.appendChild(r)
     }
     row('Why this file', n.intent)
     row('Risk', n.risk ? n.risk.charAt(0).toUpperCase() + n.risk.slice(1) : '')
-    row('Reuse check', n.reuse)
-    if (n.mark === 'queued') row('Asked next', n.queued)
+    row('Reuse check', n.reuse ?? '')
+    if (n.mark === 'queued') row('Asked next', n.queued ?? '')
     if (!card.childNodes.length) row('Why this file', 'No reason was given for this file.')
     b.onclick = function (e) { e.stopPropagation(); w.classList.toggle('open') }
     card.onclick = function (e) { e.stopPropagation() }
@@ -532,7 +582,7 @@
   function renderEditor() {
     renderBar() // first, so the row is never blank
     // Never rebuild the editor under the caret while the person is typing in it.
-    var ae = document.activeElement
+    var ae = document.activeElement as HTMLElement | null
     if (ae && ae.tagName === 'TEXTAREA' && ae.dataset.rel === ui.file) return
     var C = $('code'); C.innerHTML = ''
     if (!ui.file) { C.appendChild(el('div', 'empty', 'Open a file from the explorer.')); return }
@@ -548,7 +598,7 @@
   }
 
   // ---- chat text: a small markdown renderer. Everything is escaped first; links must be http or https. ----
-  function inline(s) {
+  function inline(s: string) {
     return String(s).split(/(`[^`\n]+`)/).map(function (part, i) {
       if (i % 2) return '<code>' + esc(part.slice(1, -1)) + '</code>'
       var t = esc(part)
@@ -558,9 +608,9 @@
       return t
     }).join('')
   }
-  function md(src) {
+  function md(src: string) {
     var lines = String(src).replace(/\r/g, '').split('\n'), out = [], i = 0
-    var isBlock = function (l) { return /^```/.test(l) || /^#{1,4}\s/.test(l) || /^\s*([-*]|\d+[.)])\s+/.test(l) || /^\s*$/.test(l) }
+    var isBlock = function (l: string) { return /^```/.test(l) || /^#{1,4}\s/.test(l) || /^\s*([-*]|\d+[.)])\s+/.test(l) || /^\s*$/.test(l) }
     while (i < lines.length) {
       var l = lines[i]
       if (/^```/.test(l)) {
@@ -583,12 +633,12 @@
         out.push('<ol>' + ol.join('') + '</ol>'); continue
       }
       if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])) {
-        var cells = function (r) { return r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(function (c) { return c.trim() }) }
+        var cells = function (r: string) { return r.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(function (c: string) { return c.trim() }) }
         var head = cells(lines[i]); i += 2
         var rows = []
         while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]))
-        out.push('<div class="mdtable"><table><thead><tr>' + head.map(function (c) { return '<th>' + inline(c) + '</th>' }).join('') + '</tr></thead><tbody>' +
-          rows.map(function (r) { return '<tr>' + r.map(function (c) { return '<td>' + inline(c) + '</td>' }).join('') + '</tr>' }).join('') + '</tbody></table></div>')
+        out.push('<div class="mdtable"><table><thead><tr>' + head.map(function (c: string) { return '<th>' + inline(c) + '</th>' }).join('') + '</tr></thead><tbody>' +
+          rows.map(function (r: string[]) { return '<tr>' + r.map(function (c: string) { return '<td>' + inline(c) + '</td>' }).join('') + '</tr>' }).join('') + '</tbody></table></div>')
         continue
       }
       var para = [lines[i++]] // always takes its first line, so the loop cannot stall
@@ -599,16 +649,16 @@
   }
 
   // ---- tool use folds into quiet rows, like the Claude app: "Edited 2 files, ran 1 command" opens on click ----
-  var TV = { edit: ['Edited', 'file', 'files'], write: ['Wrote', 'file', 'files'], read: ['Read', 'file', 'files'], run: ['Ran', 'command', 'commands'], plan: ['Plan Code:', 'step', 'steps'], other: ['Used', 'tool', 'tools'] }
-  function toolSummary(group) {
-    var n = {}
-    group.forEach(function (g) { var v = TV[g.verb] ? g.verb : 'other'; n[v] = (n[v] || 0) + 1 })
+  var TV: Record<string, string[]> = { edit: ['Edited', 'file', 'files'], write: ['Wrote', 'file', 'files'], read: ['Read', 'file', 'files'], run: ['Ran', 'command', 'commands'], plan: ['Plan Code:', 'step', 'steps'], other: ['Used', 'tool', 'tools'] }
+  function toolSummary(group: ChatMsg[]) {
+    var n: Record<string, number> = {}
+    group.forEach(function (g) { var v = TV[g.verb as string] ? (g.verb as string) : 'other'; n[v] = (n[v] || 0) + 1 })
     return ['edit', 'write', 'read', 'run', 'plan', 'other'].filter(function (v) { return n[v] }).map(function (v) {
       return TV[v][0] + ' ' + n[v] + ' ' + (n[v] === 1 ? TV[v][1] : TV[v][2])
     }).join(', ')
   }
-  function toolRow(g) { return TV[g.verb] && g.verb !== 'other' ? TV[g.verb][0] + ' ' + g.text : g.text }
-  function foldRow(label, key, rowsFn, extraClass) {
+  function toolRow(g: any) { return TV[g.verb] && g.verb !== 'other' ? TV[g.verb][0] + ' ' + g.text : g.text }
+  function foldRow(label: string, key: string, rowsFn: () => HTMLElement, extraClass?: string) {
     var wrap = el('div', 'tg' + (extraClass ? ' ' + extraClass : ''))
     var open = !!ui.tg[key]
     var head = el('div', 'tgh'); head.tabIndex = 0; head.setAttribute('role', 'button'); head.setAttribute('aria-expanded', String(open))
@@ -620,20 +670,20 @@
     if (open) wrap.appendChild(rowsFn())
     return wrap
   }
-  function toolGroup(group, key) {
+  function toolGroup(group: ChatMsg[], key: string) {
     return foldRow(esc(toolSummary(group)), 'g' + key, function () {
       var list = el('div', 'tgl')
       group.forEach(function (g) { var row = el('div', ''); row.textContent = toolRow(g); list.appendChild(row) })
       return list
     })
   }
-  function fmtElapsed(ms) {
+  function fmtElapsed(ms: number) {
     var s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60)
     return m ? m + 'm ' + (s % 60) + 's' : s + 's'
   }
   // The live row while Claude is mid-turn: orange dots, "Thinking", a running timer, and a dropdown with what it has done
   // this turn. The app does not share Claude's reasoning text with plugins, so the dropdown shows activity instead.
-  function thinkingRow(msgs) {
+  function thinkingRow(msgs: ChatMsg[]) {
     var last = -1
     msgs.forEach(function (m, i) { if (m.role === 'user') last = i })
     var acts = msgs.slice(last + 1).filter(function (m) { return m.role === 'tool' })
@@ -651,18 +701,18 @@
   // The Change tab, in words: Claude's own sentence, then a plain summary worked out from the before-and-after.
   // The real diff is one click away in the Diff view.
   var DECL = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(function)\*?\s+([A-Za-z_$][\w$]*)|(class)\s+([A-Za-z_$][\w$]*)|(const)\s+([A-Za-z_$][\w$]*)|(let|var)\s+([A-Za-z_$][\w$]*)|(def)\s+([A-Za-z_]\w*))/
-  var KIND = { function: 'function', class: 'class', const: 'constant', let: 'variable', var: 'variable', def: 'function' }
-  function declOf(line) {
+  var KIND: Record<string, string> = { function: 'function', class: 'class', const: 'constant', let: 'variable', var: 'variable', def: 'function' }
+  function declOf(line: string) {
     var m = DECL.exec(line)
     if (!m) return null
     for (var i = 1; i < m.length; i += 2) if (m[i]) return { kind: KIND[m[i]], name: m[i + 1] }
     return null
   }
-  function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's') }
-  function listNames(arr) { return arr.length < 3 ? arr.join(' and ') : arr.slice(0, -1).join(', ') + ' and ' + arr[arr.length - 1] }
-  function summarize(d) {
-    var added = [], removed = [], other = 0
-    d.ops.forEach(function (o) {
+  function plural(n: number, w: string) { return n + ' ' + w + (n === 1 ? '' : 's') }
+  function listNames(arr: string[]) { return arr.length < 3 ? arr.join(' and ') : arr.slice(0, -1).join(', ') + ' and ' + arr[arr.length - 1] }
+  function summarize(d: any) {
+    var added: { kind: string; name: string }[] = [], removed: { kind: string; name: string }[] = [], other = 0
+    d.ops.forEach(function (o: DiffOp) {
       if (o[0] !== '+' && o[0] !== '-') return
       var dc = declOf(o[1])
       if (!dc) { other++; return }
@@ -675,7 +725,7 @@
     var gone = removed.filter(function (x) { return addedNames.indexOf(x.name) < 0 })
     var kept = added.filter(function (x) { return removedNames.indexOf(x.name) >= 0 })
     var said = false
-    ;[[fresh, 'Added'], [gone, 'Removed'], [kept, 'Changed']].forEach(function (g) {
+    ;([[fresh, 'Added'], [gone, 'Removed'], [kept, 'Changed']] as [{ kind: string; name: string }[], string][]).forEach(function (g) {
       if (!g[0].length) return
       said = true
       var kinds = g[0].map(function (x) { return x.kind }), same = kinds.every(function (k) { return k === kinds[0] })
@@ -684,9 +734,9 @@
     if (said && other > 0) out.push('Changed ' + other + ' other ' + (other === 1 ? 'line' : 'lines'))
     return out
   }
-  function renderChange(Ab, c) {
+  function renderChange(Ab: HTMLElement, c: Entry) {
     var rel = ui.file, d = DIFFS[rel]
-    function note1(html) { Ab.appendChild(el('div', 'sec', html)) }
+    function note1(html: string) { Ab.appendChild(el('div', 'sec', html)) }
     if (!rel) return note1('<p class="hint">Open a file to see its change.</p>')
     if (!c || !c.node) return note1('<p class="hint">This file is not part of the plan, so there is no change to show.</p>')
     if (c.phase === 'proposed' || c.phase === 'approved') return note1('<span class="lbl">Not written yet</span><p>Claude has not touched this file. Its change shows here once it does.</p>')
@@ -717,9 +767,9 @@
     })
     if (tab === 'change') { renderChange(Ab, c); return }
     if (tab === 'queued') {
-      var qn = c.node, ask = qn.mark === 'queued' && qn.queued
+      var qn = c.node!, ask = qn.mark === 'queued' && qn.queued
       var qs = el('div', 'sec', '<span class="lbl">' + (ask ? 'Queued after this pass' : 'Queued: a later run') + '</span>')
-      var qt = el('p', ''); qt.textContent = ask ? qn.queued : qn.intent; qs.appendChild(qt)
+      var qt = el('p', ''); qt.textContent = (ask ? qn.queued : qn.intent) ?? null; qs.appendChild(qt)
       qs.appendChild(el('p', 'hint', ask ? 'It comes back for your approval once this pass is written.' : 'Approved in a later run. Claude starts it when the current run has finished.'))
       Ab.appendChild(qs)
       return
@@ -740,7 +790,7 @@
       rr.appendChild(el('span', 'hint', esc(RISK_HINT[n.risk] ? RISK_HINT[n.risk].replace(/^[A-Za-z]+ risk: /, '') : ''))); rk.appendChild(rr)
       if (n.riskNote) { var rn = el('p', 'hint', ''); rn.textContent = n.riskNote; rk.appendChild(rn) }
       Ab.appendChild(rk)
-      if (n.signatures) { var s = el('div', 'sec', '<span class="lbl">Contract</span>'); var m = el('div', 'mini', ''); m.textContent = n.signatures; s.appendChild(m); Ab.appendChild(s) }
+      if (n.signatures) { var s = el('div', 'sec', '<span class="lbl">Contract</span>'); var m = el('div', 'mini', ''); m.textContent = String(n.signatures); s.appendChild(m); Ab.appendChild(s) }
     } else if (c && c.viol) {
       Ab.appendChild(el('div', 'sec', '<span class="lbl">Blocked edit</span><p>Claude tried to use <b>' + esc(c.viol.tool) + '</b> on a file that is not in the plan. Nothing was written. Add it to the plan or reject it.</p>'))
     } else if (ui.file) {
@@ -768,7 +818,7 @@
       if (m.role === 'tool') {
         var start = mi, group = []
         while (mi < msgs.length && msgs[mi].role === 'tool') group.push(msgs[mi++])
-        th.appendChild(toolGroup(group, start))
+        th.appendChild(toolGroup(group, String(start)))
       } else if (m.role === 'user') {
         var fromPlan = /^\[plan-gate\]\s*/.test(m.text)
         if (fromPlan) th.appendChild(el('div', 'usrc', 'Sent by Plan Code'))
@@ -782,13 +832,13 @@
     if (stick) Sd.scrollTop = Sd.scrollHeight
   }
   // What is typed here goes into this session as an ordinary message.
-  function say(text) {
+  function say(text: string) {
     ui.local.push({ role: 'user', text: text })
     post({ type: 'say', text: text })
     renderPanel()
     var sc = $('side'); sc.scrollTop = sc.scrollHeight
   }
-  var askIn = $('askin')
+  var askIn = $<HTMLTextAreaElement>('askin')
   function fit() { askIn.style.height = 'auto'; askIn.style.height = Math.min(askIn.scrollHeight, 140) + 'px' }
   $('askform').onsubmit = function (e) {
     e.preventDefault()
@@ -798,14 +848,14 @@
   askIn.oninput = fit
   askIn.onkeydown = function (e) {
     // Enter sends, Shift+Enter adds a line, as in the Claude app.
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('askform').requestSubmit() }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $<HTMLFormElement>('askform').requestSubmit() }
   }
 
   // ---- chrome ----
   // The left footer shows one next step at a time: Approve for the ticked files, then commit. Progress is in the chat.
   function renderChrome() {
     var cs = Object.keys(CH).map(function (k) { return CH[k] })
-    var cnt = { proposed: 0, done: 0, approved: 0, building: 0, blocked: 0 }
+    var cnt: Record<string, number> = { proposed: 0, done: 0, approved: 0, building: 0, blocked: 0 }
     cs.forEach(function (c) { cnt[c.phase] = (cnt[c.phase] || 0) + 1 })
     // The chat's own title leads; the plan's goal is its tooltip. With no title the goal shows, as before.
     $('goal').textContent = S.title || S.goal || ''
@@ -825,7 +875,7 @@
     var ticked = waiting.filter(function (c) { return isTicked(c.rel) })
     var ready = cs.filter(function (c) { return c.phase === 'approved' && c.node })
     var written = cs.filter(function (c) { return c.phase === 'done' && c.node })
-    function note(t) { A.appendChild(el('div', 'hint note', t)) }
+    function note(t: string) { A.appendChild(el('div', 'hint note', t)) }
     // Files waiting for approval come first: a stale "running" flag must never hide the Approve button.
     if (waiting.length) {
       // One button. It approves exactly the ticked files and starts Claude on them; unticked files stay waiting.
@@ -839,9 +889,9 @@
       var ap = el('button', 'btn p wide', 'Approve (' + ticked.length + ')')
       ap.disabled = ticked.length === 0
       ap.title = 'Approves the ticked files and starts Claude on them.'
-      ap.onclick = function () { post({ type: 'approveBuild', paths: ticked.map(function (c) { return c.node.path }) }) }
+      ap.onclick = function () { post({ type: 'approveBuild', paths: ticked.map(function (c) { return c.node!.path }) }) }
       A.appendChild(ap)
-      var added = waiting.filter(function (c) { return c.node.mark === 'new' }).length
+      var added = waiting.filter(function (c) { return c.node!.mark === 'new' }).length
       if (S.run === 'running') note((added ? 'Claude added ' + added + (added === 1 ? ' file' : ' files') + ' to the plan. ' : '') + 'What you approve now is a later run: it shows Queued and starts when this run ends.')
       else if (S.run === 'paused') note('Paused. Approved files start when you resume.')
       else note('Tick the files that are fine. Claude starts on them straight away; unticked files stay waiting.')
@@ -859,18 +909,18 @@
     } else if (ready.length) {
       // Approved files with nothing running: a run that stopped part way. One button starts Claude on them again.
       var pb = el('button', 'btn p wide', '▶ Run again (' + ready.length + ')')
-      pb.onclick = function () { post({ type: 'build', paths: ready.map(function (c) { return c.node.path }) }) }; A.appendChild(pb)
+      pb.onclick = function () { post({ type: 'build', paths: ready.map(function (c) { return c.node!.path }) }) }; A.appendChild(pb)
       note('Approved, but nothing is running. Run again sends Claude back to these files.')
     } else if (written.length && !cnt.building) {
       if (GIT) {
         var cb = el('button', 'btn p', 'Commit (' + written.length + ')')
         cb.title = 'Asks Claude to commit only the files it wrote. It will not push.'
-        cb.onclick = function () { post({ type: 'commit', paths: written.map(function (c) { return c.node.path }) }) }; A.appendChild(cb)
+        cb.onclick = function () { post({ type: 'commit', paths: written.map(function (c) { return c.node!.path }) }) }; A.appendChild(cb)
       } else A.appendChild(el('span', 'hint', 'All written. This folder is not a git repo, so there is nothing to commit.'))
     } else if (cnt.building) A.appendChild(el('span', 'hint', 'Claude is writing. Files get a check mark when it finishes.'))
     else A.appendChild(el('span', 'hint', cs.length ? 'Nothing waiting on you.' : 'Ask Claude for a change and plan it first.'))
 
-    $('vt').setAttribute('aria-pressed', ui.view === 'tree'); $('vl').setAttribute('aria-pressed', ui.view === 'diff')
+    $('vt').setAttribute('aria-pressed', String(ui.view === 'tree')); $('vl').setAttribute('aria-pressed', String(ui.view === 'diff'))
     $('status').innerHTML = '<span><b>' + cnt.done + '/' + cs.length + '</b> written</span>' + (cnt.proposed ? '<span><b>' + cnt.proposed + '</b> to approve</span>' : '') +
       (cnt.blocked ? '<span class="warn">' + cnt.blocked + ' blocked</span>' : '') + (ui.live ? '' : '<span class="warn" title="The viewer stopped or the connection dropped. Run /plancode to start it again.">disconnected</span>')
   }
@@ -883,13 +933,13 @@
   function render() { renderChrome(); renderTree(); renderEditor(); renderPanel() }
 
   // ---- state in ----
-  function onState(s) {
+  function onState(s: PState) {
     S = Object.assign({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }, s)
     derive()
     // A new plan starts with every waiting file ticked again.
     if (S.goal !== prevGoal) { ui.sel = {}; prevGoal = S.goal }
     // Follow Claude to the file it starts writing, unless the person is in the middle of editing another one.
-    var ae = document.activeElement
+    var ae = document.activeElement as HTMLElement | null
     var typing = isDirty(ui.file) || (ae && ae.tagName === 'TEXTAREA' && ae.dataset.rel === ui.file)
     Object.keys(CH).forEach(function (rel) {
       var ph = CH[rel].phase
@@ -921,12 +971,12 @@
     pop.onclick = function (e) { e.stopPropagation() }
     document.addEventListener('click', closePop)
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePop() })
-    document.querySelectorAll('#themeseg button').forEach(function (b) {
-      b.onclick = function () { SET.theme = b.dataset.theme; keepSettings(); applySettings() }
+    document.querySelectorAll<HTMLElement>('#themeseg button').forEach(function (b) {
+      b.onclick = function () { SET.theme = b.dataset.theme as string; keepSettings(); applySettings() }
     })
     $('autosw').onclick = function () {
       SET.autosave = !SET.autosave; keepSettings(); applySettings()
-      Object.keys(EDIT).forEach(function (rel) { if (SET.autosave) scheduleAutosave(rel); else clearTimeout(ASAVE[rel]) })
+      Object.keys(EDIT).forEach(function (rel) { if (SET.autosave) scheduleAutosave(rel); else window.clearTimeout(ASAVE[rel]) })
     }
     $('quit').onclick = function () {
       if (!confirm('Quit Plan Code? The gate is turned off in every chat and this viewer stops.')) return
@@ -940,7 +990,7 @@
       if (phoneQuery.matches) return setSheet(!document.body.classList.contains('sheet-open'))
       SET.chatOpen = !SET.chatOpen; keepSettings(); applySettings()
     }
-    document.querySelectorAll('#mtabs button').forEach(function (b) { b.onclick = function () { setPage(b.dataset.p) } })
+    document.querySelectorAll<HTMLElement>('#mtabs button').forEach(function (b) { b.onclick = function () { setPage(b.dataset.p as string) } })
     $('mbar').onclick = function () { setSheet(!document.body.classList.contains('sheet-open')) }
     // The sheet is closed whenever the page loads on a phone, or the window grows back to a wide one.
     phoneQuery.addEventListener('change', function () { setSheet(false); setPage(ui.file ? 'file' : 'files') })
@@ -949,7 +999,7 @@
     applySettings()
   })()
 
-  var ES = null
+  var ES: EventSource | null = null
   function connect() {
     if (ES) ES.close()
     var es = ES = new EventSource(withChat('/events'))
@@ -970,14 +1020,14 @@
   // The chat panel's width is yours to set: drag the thin handle on its left edge, or nudge it with the arrow keys
   // when it is focused. The width is remembered, and a double-click puts it back.
   ;(function () {
-    var ide = document.querySelector('.ide'), rsz = $('rsz'), KEY = 'plan-gate-chat-width'
+    var ide = document.querySelector('.ide') as HTMLElement, rsz = $('rsz'), KEY = 'plan-gate-chat-width'
     function width() { return parseInt(getComputedStyle(ide).getPropertyValue('--rw'), 10) || 330 }
-    function set(w) { w = Math.max(260, Math.min(720, Math.round(w))); ide.style.setProperty('--rw', w + 'px'); return w }
+    function set(w: number) { w = Math.max(260, Math.min(720, Math.round(w))); ide.style.setProperty('--rw', w + 'px'); return w }
     function remember() { try { localStorage.setItem(KEY, String(width())) } catch (e) { /* private window: the width just is not kept */ } }
-    try { var saved = parseInt(localStorage.getItem(KEY), 10); if (saved) set(saved) } catch (e) { /* no stored width */ }
+    try { var saved = parseInt(localStorage.getItem(KEY) as string, 10); if (saved) set(saved) } catch (e) { /* no stored width */ }
     rsz.onmousedown = function (e) {
       e.preventDefault()
-      var move = function (ev) { set(ide.getBoundingClientRect().right - ev.clientX) }
+      var move = function (ev: MouseEvent) { set(ide.getBoundingClientRect().right - ev.clientX) }
       var up = function () {
         document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up)
         document.body.classList.remove('resizing'); remember()
@@ -995,7 +1045,7 @@
     }
   })()
   // ---- many chats: pick one from the strip. The list refreshes every few seconds. ----
-  var CHATS = []
+  var CHATS: any[] = []
   function rememberChat() {
     try { localStorage.setItem(LASTKEY, SID) } catch (e) { /* not kept */ }
     try { history.replaceState(null, '', '?s=' + encodeURIComponent(SID)) } catch (e) { /* address stays */ }
@@ -1016,7 +1066,7 @@
     cx.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>'
     cx.onclick = function (e) { e.stopPropagation(); chatPinned = false; chatOpen(false) }
     p.appendChild(cx)
-    function group(title, list, empty) {
+    function group(title: string, list: any[], empty?: string) {
       p.appendChild(el('h4', '', title))
       if (!list.length) { p.appendChild(el('div', 'chatnone', empty)); return }
       list.forEach(function (x) {
@@ -1039,23 +1089,23 @@
     var past = CHATS.filter(function (x) { return x.ended })
     if (past.length) group('Earlier · last 7 days · read-only', past, '')
   }
-  function ago(t) {
+  function ago(t: number) {
     var s = Math.max(0, (Date.now() - t) / 1000)
     if (s < 90) return 'just now'
     if (s < 5400) return Math.round(s / 60) + ' min ago'
     if (s < 129600) return Math.round(s / 3600) + ' h ago'
     return Math.round(s / 86400) + ' days ago'
   }
-  function chatDot(x) { return !x ? '' : x.ended ? 'cd-end' : x.waiting ? 'cd-wait' : x.running ? 'cd-run' : x.paused ? 'cd-wait' : '' }
+  function chatDot(x: any) { return !x ? '' : x.ended ? 'cd-end' : x.waiting ? 'cd-wait' : x.running ? 'cd-run' : x.paused ? 'cd-wait' : '' }
   function pollChats() {
     api('/sessions').then(function (d) { if (d && d.chats) { CHATS = d.chats; renderChats() } }).catch(function () {})
   }
   // Hover opens the sidebar and moving away closes it after a moment. A click keeps it open (pinned) until the next
   // click on the button or anywhere outside; touch screens have no hover, so a tap pins it.
   var chatPinned = false, chatTimer = 0
-  var canHover = window.matchMedia && matchMedia('(hover: hover)').matches
-  function chatOpen(on) { clearTimeout(chatTimer); $('chatpop').classList.toggle('open', on); $('chatsw').setAttribute('aria-expanded', on ? 'true' : 'false') }
-  function chatLeave() { if (chatPinned) return; clearTimeout(chatTimer); chatTimer = setTimeout(function () { chatOpen(false) }, 250) }
+  var canHover = matchMedia('(hover: hover)').matches
+  function chatOpen(on: boolean) { window.clearTimeout(chatTimer); $('chatpop').classList.toggle('open', on); $('chatsw').setAttribute('aria-expanded', on ? 'true' : 'false') }
+  function chatLeave() { if (chatPinned) return; window.clearTimeout(chatTimer); chatTimer = window.setTimeout(function () { chatOpen(false) }, 250) }
   $('chatsw').onclick = function (e) {
     e.stopPropagation()
     chatPinned = !chatPinned || !$('chatpop').classList.contains('open')
@@ -1069,10 +1119,10 @@
   }
   $('chatpop').onclick = function (e) { e.stopPropagation() }
   document.addEventListener('click', function () { chatPinned = false; chatOpen(false) })
-  function switchChat(id) {
+  function switchChat(id: string) {
     if (id === SID) return
     if (Object.keys(EDIT).some(isDirty) && !window.confirm('Discard your unsaved changes and switch chats?')) return
-    Object.keys(ASAVE).forEach(function (k) { clearTimeout(ASAVE[k]) })
+    Object.keys(ASAVE).forEach(function (k) { window.clearTimeout(ASAVE[k]) })
     S = { active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }
     FILES = {}; DIFFS = {}; EDIT = {}; CHAT = []; CHATSTATE = { working: false, since: 0 }; CH = {}; prevPhase = {}; prevGoal = ''
     ui.tabs = []; ui.file = ''; ui.sel = {}; ui.dirs = {}; ui.local = []; ui.tg = {}; ui.aboutPick = {}
@@ -1082,7 +1132,7 @@
     Promise.all([api('/tree'), api('/state')]).then(function (r) {
       if (r[1] && r[1].error) {
         if (SID) { SID = ''; return start() } // a chat that is gone: fall back to the newest
-        return void setTimeout(start, 2000) // no chat is registered yet: look again shortly
+        return void window.setTimeout(start, 2000) // no chat is registered yet: look again shortly
       }
       ROOT = r[0].root; REPO = r[0].name; TREE = r[0].tree; GIT = !!r[0].git
       if (r[1].chatId) { SID = r[1].chatId; rememberChat() }

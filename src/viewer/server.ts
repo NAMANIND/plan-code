@@ -9,20 +9,21 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import os from 'node:os'
 import { spawnSync } from 'node:child_process'
-import { gateOffEverywhere } from '../core/store.mjs'
 import { fileURLToPath } from 'node:url'
+import { gateOffEverywhere } from '../core/store.js'
+import type { Plan } from '../core/types.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 // One bad request or a missing file must never take the shared viewer down for every chat: log it and carry on.
 process.on('uncaughtException', e => console.error('plan-code viewer:', e && e.stack ? e.stack : e))
 process.on('unhandledRejection', e => console.error('plan-code viewer:', e))
 
-const arg = (k, d) => {
+const arg = (k: string, d: string): string => {
   const i = process.argv.indexOf('--' + k)
-  return i > -1 ? process.argv[i + 1] : d
+  return i > -1 ? (process.argv[i + 1] ?? d) : d
 }
 const REGISTRY = arg('registry', '')
-const PORT = Number(arg('port', 0))
+const PORT = Number(arg('port', '0'))
 const TOKEN = crypto.randomBytes(16).toString('hex')
 const ENTRY_MAX_AGE = 60_000 // a chat silent for longer than this is no longer running (it stays listed as earlier)
 const HISTORY_MAX_AGE = 7 * 24 * 60 * 60 * 1000 // ...for a week, read-only
@@ -30,18 +31,44 @@ const HISTORY_MAX_AGE = 7 * 24 * 60 * 60 * 1000 // ...for a week, read-only
 const SKIP = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', 'coverage', '.DS_Store'])
 const SECRET = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519).*|\.npmrc|credentials.*)$/i
 const MAX_FILE = 300 * 1024
-const EMPTY = { active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }
+const EMPTY: Plan = { active: false, goal: '', nodes: [], violations: [], log: [], qa: [] }
+
+interface Settings { theme?: string; autosave?: boolean; chatOpen?: boolean }
+interface TreeEntry { n: string; d?: TreeEntry[] }
+interface ReadResult { exists: boolean; lines: string[]; note?: string; eol?: boolean }
+type Op = [string, string]
+type CtxOp = [string, string, number, number]
+interface ChatOpts { id: string; root: string; stateFile: string; actionsFile?: string; chatFile?: string; name?: string }
+interface ViewerChat {
+  id: string
+  name: string
+  ROOT: string
+  STATE: string
+  ACTIONS: string
+  CHAT: string
+  BASE_DIR: string
+  IS_GIT: boolean
+  baseline: Map<string, string[] | null>
+  baseRound: Map<string, string | undefined>
+  clients: Set<http.ServerResponse>
+  last: string
+  lastChat: string
+  seen: number
+  ended?: boolean
+  goal?: string
+}
+interface Entry { id: string; cwd: string; goal: string; dir: string; seen: number }
 
 // ---- one object per chat: its own project root, plan, actions file, baselines and open pages ----
-const sessions = new Map() // id -> chat
-function makeChat({ id, root, stateFile, actionsFile, chatFile, name }) {
+const sessions = new Map<string, ViewerChat>() // id -> chat
+function makeChat({ id, root, stateFile, actionsFile, chatFile, name }: ChatOpts): ViewerChat {
   const ROOT = fs.realpathSync(path.resolve(root))
   const STATE = path.resolve(stateFile)
   const IS_GIT = (() => {
     const r = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: ROOT, encoding: 'utf8' })
     return r.status === 0 && r.stdout.trim() === 'true'
   })()
-  const c = {
+  const c: ViewerChat = {
     id,
     name: name || path.basename(ROOT),
     ROOT,
@@ -62,14 +89,14 @@ function makeChat({ id, root, stateFile, actionsFile, chatFile, name }) {
   fs.watchFile(c.CHAT, { interval: 500 }, () => pushChat(c))
   return c
 }
-function dropChat(c) {
+function dropChat(c: ViewerChat): void {
   fs.unwatchFile(c.STATE)
   fs.unwatchFile(c.CHAT)
   for (const res of c.clients) res.end()
   sessions.delete(c.id)
 }
 
-const readState = c => {
+const readState = (c: ViewerChat): Plan => {
   try {
     return { ...EMPTY, ...JSON.parse(fs.readFileSync(c.STATE, 'utf8')) }
   } catch {
@@ -78,7 +105,7 @@ const readState = c => {
 }
 
 // ---- the registry: every chat writes <id>.json here; the newest silent-for-a-minute ones are dropped ----
-function parseEntry(text) {
+function parseEntry(text: string): Entry | null {
   try {
     const e = JSON.parse(text)
     if (typeof e.id !== 'string' || typeof e.cwd !== 'string' || typeof e.dir !== 'string' || typeof e.seen !== 'number') return null
@@ -90,18 +117,18 @@ function parseEntry(text) {
     return null
   }
 }
-function scanRegistry() {
+function scanRegistry(): void {
   if (!REGISTRY) return
-  let names = []
+  let names: string[] = []
   try {
     names = fs.readdirSync(REGISTRY).filter(f => f.endsWith('.json'))
   } catch {
     names = []
   }
   const now = Date.now()
-  const alive = new Set()
+  const alive = new Set<string>()
   for (const f of names) {
-    let e = null
+    let e: Entry | null = null
     try {
       e = parseEntry(fs.readFileSync(path.join(REGISTRY, f), 'utf8'))
     } catch {
@@ -147,7 +174,7 @@ function scanRegistry() {
   }
   for (const c of [...sessions.values()]) if (!alive.has(c.id)) dropChat(c)
 }
-function safeReal(p) {
+function safeReal(p: string): string {
   try {
     return fs.realpathSync(p)
   } catch {
@@ -156,7 +183,7 @@ function safeReal(p) {
 }
 // When this chat's plan or gate state last changed. Every open chat refreshes its registry 'seen' time every few
 // seconds, so that cannot tell which chat the user just worked in; the state file's modified time can.
-function activityOf(c) {
+function activityOf(c: ViewerChat): number {
   try {
     return fs.statSync(c.STATE).mtimeMs
   } catch {
@@ -167,8 +194,8 @@ function activityOf(c) {
 // find that file by chat id and read just the end of it for the newest custom-title line: one field, never the
 // conversation. Cached by the file's size and time; empty if there is no title or anything about this fails.
 const CONFIG = process.env.CLAUDE_CONFIG_DIR || path.join(process.env.HOME || '', '.claude')
-const titles = new Map() // chat id -> { file, sig, title }
-function transcriptOf(id) {
+const titles = new Map<string, { file: string; sig: string; title: string }>() // chat id -> { file, sig, title }
+function transcriptOf(id: string): string {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) return ''
   const base = path.join(CONFIG, 'projects')
   try {
@@ -181,7 +208,7 @@ function transcriptOf(id) {
   }
   return ''
 }
-function titleOf(c) {
+function titleOf(c: ViewerChat): string {
   try {
     let t = titles.get(c.id)
     if (!t || !t.file || !fs.existsSync(t.file)) {
@@ -204,7 +231,7 @@ function titleOf(c) {
     const lines = buf.toString('utf8').split('\n').filter(l => l.includes('"custom-title"'))
     for (let i = lines.length - 1; i >= 0; i--) {
       try {
-        const j = JSON.parse(lines[i])
+        const j = JSON.parse(lines[i] ?? '')
         if (j.type === 'custom-title' && typeof j.customTitle === 'string' && j.customTitle.trim()) return (t.title = j.customTitle.trim().slice(0, 120))
       } catch {
         /* a line cut by the read window */
@@ -236,7 +263,7 @@ function listChats() {
       paused: s.run === 'paused',
     }))
 }
-function pickChat(url) {
+function pickChat(url: URL): ViewerChat | null {
   const id = url.searchParams.get('s')
   if (id) return sessions.get(id) || null
   // listChats puts running chats before ended ones, then the most recently active first
@@ -244,9 +271,9 @@ function pickChat(url) {
 }
 
 // ---- repo tree ----
-function walk(dir, depth, budget) {
+function walk(dir: string, depth: number, budget: { n: number }): TreeEntry[] {
   if (depth > 8 || budget.n > 4000) return []
-  let names = []
+  let names: fs.Dirent[] = []
   try {
     names = fs.readdirSync(dir, { withFileTypes: true })
   } catch {
@@ -261,7 +288,7 @@ function walk(dir, depth, budget) {
 }
 
 // ---- safe file access: only inside this chat's own project ----
-function resolveInside(c, rel) {
+function resolveInside(c: ViewerChat, rel: string): string | null {
   const abs = path.resolve(c.ROOT, rel)
   if (abs !== c.ROOT && !abs.startsWith(c.ROOT + path.sep)) return null
   try {
@@ -272,7 +299,7 @@ function resolveInside(c, rel) {
     return abs // does not exist yet (a planned new file)
   }
 }
-function readLines(c, rel) {
+function readLines(c: ViewerChat, rel: string): ReadResult {
   if (SECRET.test(rel)) return { exists: true, lines: ['(hidden: this looks like a secret file)'], note: 'hidden' }
   const abs = resolveInside(c, rel)
   if (!abs) return { exists: false, lines: [], note: 'outside' }
@@ -291,7 +318,7 @@ function readLines(c, rel) {
 }
 
 // When a file was last changed on disk, so a save can tell that someone else got there first.
-function mtimeOf(c, rel) {
+function mtimeOf(c: ViewerChat, rel: string): number {
   const abs = resolveInside(c, rel)
   try {
     return abs ? fs.statSync(abs).mtimeMs : 0
@@ -302,8 +329,8 @@ function mtimeOf(c, rel) {
 
 // ---- baselines: what a file looked like before Claude touched it, to mark added lines ----
 // The snapshots are also kept on disk next to the plan, so the diff survives a plugin reload.
-const baseKey = rel => crypto.createHash('sha1').update(rel).digest('hex')
-function saveBaseline(c, rel) {
+const baseKey = (rel: string): string => crypto.createHash('sha1').update(rel).digest('hex')
+function saveBaseline(c: ViewerChat, rel: string): void {
   try {
     fs.mkdirSync(c.BASE_DIR, { recursive: true, mode: 0o700 })
     const entry = { rel, lines: c.baseline.get(rel), round: c.baseRound.get(rel) }
@@ -312,8 +339,8 @@ function saveBaseline(c, rel) {
     // the snapshot still works in memory
   }
 }
-function loadBaselines(c) {
-  let names = []
+function loadBaselines(c: ViewerChat): void {
+  let names: string[] = []
   try {
     names = fs.readdirSync(c.BASE_DIR)
   } catch {
@@ -330,18 +357,18 @@ function loadBaselines(c) {
     }
   }
 }
-const norm = (c, p) => {
+const norm = (c: ViewerChat, p: string): string => {
   let q = p.replace(/^\.\//, '')
   if (q.startsWith(c.ROOT + '/')) q = q.slice(c.ROOT.length + 1)
   return q
 }
-function relFor(c, nodePath, all) {
+function relFor(c: ViewerChat, nodePath: string, all: Set<string>): string {
   const q = norm(c, nodePath)
   if (all.has(q)) return q
   const hit = [...all].filter(f => f.endsWith('/' + q))
-  return hit.length === 1 ? hit[0] : q
+  return hit.length === 1 ? (hit[0] as string) : q
 }
-function listFiles(tree, prefix = '', out = new Set()) {
+function listFiles(tree: TreeEntry[], prefix = '', out = new Set<string>()): Set<string> {
   for (const e of tree) {
     const p = prefix ? prefix + '/' + e.n : e.n
     if (e.d) listFiles(e.d, p, out)
@@ -349,7 +376,7 @@ function listFiles(tree, prefix = '', out = new Set()) {
   }
   return out
 }
-function snapshot(c, state) {
+function snapshot(c: ViewerChat, state: Plan): void {
   const all = listFiles(walk(c.ROOT, 0, { n: 0 }))
   for (const n of state.nodes) {
     // Once Claude has started on a file, its before-snapshot is frozen.
@@ -370,12 +397,13 @@ function snapshot(c, state) {
   }
 }
 // Which lines of `b` are not in the baseline `a`: a plain LCS, guarded for size.
-function addedLines(a, b) {
+function addedLines(a: string[] | null, b: string[]): boolean[] {
   if (a === null) return b.map(() => true)
   if (a.length * b.length > 4_000_000) return b.map(l => !a.includes(l))
   const dp = Array.from({ length: a.length + 1 }, () => new Int32Array(b.length + 1))
+  const at = (x: number, y: number): number => (dp[x] as Int32Array)[y] as number
   for (let i = a.length - 1; i >= 0; i--)
-    for (let j = b.length - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    for (let j = b.length - 1; j >= 0; j--) (dp[i] as Int32Array)[j] = a[i] === b[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1))
   const added = b.map(() => true)
   let i = 0
   let j = 0
@@ -384,40 +412,41 @@ function addedLines(a, b) {
       added[j] = false
       i++
       j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) i++
+    } else if (at(i + 1, j) >= at(i, j + 1)) i++
     else j++
   }
   return added
 }
 
 // A real diff against the baseline: every line is kept, as context, an addition or a removal.
-function diffOps(a, b) {
-  if (a === null) return b.map(t => ['+', t])
+function diffOps(a: string[] | null, b: string[]): Op[] {
+  if (a === null) return b.map((t): Op => ['+', t])
   const n = a.length
   const m = b.length
-  if (n * m > 4_000_000) return [...a.map(t => ['-', t]), ...b.map(t => ['+', t])]
+  if (n * m > 4_000_000) return [...a.map((t): Op => ['-', t]), ...b.map((t): Op => ['+', t])]
   const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1))
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-  const ops = []
+  const at = (x: number, y: number): number => (dp[x] as Int32Array)[y] as number
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) (dp[i] as Int32Array)[j] = a[i] === b[j] ? at(i + 1, j + 1) + 1 : Math.max(at(i + 1, j), at(i, j + 1))
+  const ops: Op[] = []
   let i = 0
   let j = 0
   while (i < n && j < m) {
-    if (a[i] === b[j]) ops.push([' ', a[i++]]), j++
-    else if (dp[i + 1][j] >= dp[i][j + 1]) ops.push(['-', a[i++]])
-    else ops.push(['+', b[j++]])
+    if (a[i] === b[j]) ops.push([' ', a[i++] as string]), j++
+    else if (at(i + 1, j) >= at(i, j + 1)) ops.push(['-', a[i++] as string])
+    else ops.push(['+', b[j++] as string])
   }
-  while (i < n) ops.push(['-', a[i++]])
-  while (j < m) ops.push(['+', b[j++]])
+  while (i < n) ops.push(['-', a[i++] as string])
+  while (j < m) ops.push(['+', b[j++] as string])
   return ops
 }
 // Keep 3 lines around each change, number the lines, and fold the rest into "N unchanged lines".
-function withContext(ops, ctx = 3) {
+function withContext(ops: Op[], ctx = 3): CtxOp[] {
   const keep = ops.map(() => false)
   ops.forEach((o, i) => {
     if (o[0] === ' ') return
     for (let k = Math.max(0, i - ctx); k <= Math.min(ops.length - 1, i + ctx); k++) keep[k] = true
   })
-  const out = []
+  const out: CtxOp[] = []
   let oldNo = 0
   let newNo = 0
   let skipped = 0
@@ -434,7 +463,7 @@ function withContext(ops, ctx = 3) {
 }
 
 // ---- live state over SSE: each page hears only the chat it is looking at ----
-function pushState(c) {
+function pushState(c: ViewerChat): void {
   const s = readState(c)
   // The title and ended flag ride along, so a live update never drops them from the page.
   const json = JSON.stringify({ ...s, title: titleOf(c), ended: !!c.ended })
@@ -444,14 +473,14 @@ function pushState(c) {
   for (const res of c.clients) res.write(`event: state\ndata: ${json}\n\n`)
 }
 // The session chat the plugin mirrors into chat.json, pushed to the page as it changes.
-const readChat = c => {
+const readChat = (c: ViewerChat): any => {
   try {
     return JSON.parse(fs.readFileSync(c.CHAT, 'utf8'))
   } catch {
     return { messages: [] }
   }
 }
-function pushChat(c) {
+function pushChat(c: ViewerChat): void {
   const json = JSON.stringify(readChat(c))
   if (json === c.lastChat) return
   c.lastChat = json
@@ -473,10 +502,10 @@ const ICON =
 
 // ---- settings: kept on disk, so the theme survives a cleared browser or a different address ----
 const SETTINGS_FILE = path.join(process.env.PLAN_CODE_HOME || path.join(os.homedir(), '.plan-code'), 'settings.json')
-function readSettings() {
+function readSettings(): Settings {
   try {
     const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))
-    const o = {}
+    const o: Settings = {}
     if (['light', 'dark', 'system'].includes(j.theme)) o.theme = j.theme
     if (typeof j.autosave === 'boolean') o.autosave = j.autosave
     if (typeof j.chatOpen === 'boolean') o.chatOpen = j.chatOpen
@@ -485,7 +514,7 @@ function readSettings() {
     return {}
   }
 }
-function writeSettings(j) {
+function writeSettings(j: any): void {
   const o = { ...readSettings() }
   if (['light', 'dark', 'system'].includes(j.theme)) o.theme = j.theme
   if (typeof j.autosave === 'boolean') o.autosave = j.autosave
@@ -495,14 +524,14 @@ function writeSettings(j) {
 }
 
 // ---- http ----
-const send = (res, code, body, type = 'application/json') => {
+const send = (res: http.ServerResponse, code: number, body: unknown, type = 'application/json'): void => {
   res.writeHead(code, { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-store' })
   res.end(typeof body === 'string' ? body : JSON.stringify(body))
 }
 const server = http.createServer((req, res) => {
   const host = (req.headers.host || '').split(':')[0]
   if (host !== '127.0.0.1' && host !== 'localhost') return send(res, 403, { error: 'bad host' })
-  const url = new URL(req.url, 'http://x')
+  const url = new URL(req.url ?? '/', 'http://x')
 
   // Another chat asks this before deciding whether to start a viewer of its own.
   if (url.pathname === '/ping') return send(res, 200, { app: 'plan-gate-viewer' })
@@ -653,11 +682,11 @@ setInterval(scanRegistry, 2000).unref()
 // (A second viewer started by another chat at the same moment finds the port taken and exits quietly.)
 let tries = 0
 const up = () => {
-  const { port } = server.address()
+  const { port } = server.address() as import('node:net').AddressInfo
   console.log(`PLAN_GATE_VIEWER http://127.0.0.1:${port}/`)
   for (const c of sessions.values()) snapshot(c, readState(c))
 }
-server.on('error', err => {
+server.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE' || PORT === 0) throw err
   if (++tries <= 20) return void setTimeout(() => server.listen(PORT, '127.0.0.1'), 300)
   console.log(`PLAN_GATE_VIEWER_ERROR port ${PORT} is in use by another program`)

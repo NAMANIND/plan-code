@@ -10,30 +10,30 @@
 // The hook script and the MCP server are separate processes, so every read-change-write goes through a lock.
 import fs from 'node:fs'
 import path from 'node:path'
-import { emptyPlan, applyAction, parseActions, regEntry, registryDir, stateDir, hashOf } from './state.mjs'
-import { chatLines } from './state.mjs'
-import { messagesFromTranscript } from './transcript.mjs'
+import { emptyPlan, applyAction, parseActions, regEntry, registryDir, stateDir, hashOf, chatLines } from './state.js'
+import { messagesFromTranscript } from './transcript.js'
+import type { Chat, Plan } from './types.js'
 
-export const tmpRoot = () => process.env.PLAN_CODE_TMP || '/tmp'
+export const tmpRoot = (): string => process.env.PLAN_CODE_TMP || '/tmp'
 
 // Where one chat keeps its files. No session id (a host that does not give one): one chat per project folder.
 // `raw` is the host's own session id. The chat id is "pc-" plus it, so Plan Code never shares a state folder or a
 // registry line with the Plan Gate plugin, even when both are loaded in the same session.
-export function chatPaths(cwd, sid) {
+export function chatPaths(cwd: string, sid?: string): Chat {
   const raw = sid || hashOf(cwd)
   const id = `pc-${raw}`
   const tmp = tmpRoot()
   return { id, raw, cwd, dir: stateDir(tmp, cwd, id), reg: registryDir(tmp) }
 }
 
-const readText = f => {
+const readText = (f: string): string => {
   try {
     return fs.readFileSync(f, 'utf8')
   } catch {
     return ''
   }
 }
-function writeAtomic(file, text) {
+function writeAtomic(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(tmp, text, { mode: 0o600 })
@@ -41,7 +41,7 @@ function writeAtomic(file, text) {
 }
 
 // A lock around read-change-write, shared by every process of the chat. A lock older than 5 s is a dead process's.
-export async function withLock(dir, fn) {
+export async function withLock<T>(dir: string, fn: () => T | Promise<T>): Promise<T> {
   const lock = path.join(dir, '.lock')
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const start = Date.now()
@@ -70,19 +70,19 @@ export async function withLock(dir, fn) {
   }
 }
 
-export function loadPlan(dir) {
+export function loadPlan(dir: string): Plan {
   try {
     return { ...emptyPlan(), ...JSON.parse(readText(path.join(dir, 'plan.json'))) }
   } catch {
     return emptyPlan()
   }
 }
-function savePlan(chat, plan) {
+function savePlan(chat: Chat, plan: Plan): void {
   writeAtomic(path.join(chat.dir, 'plan.json'), JSON.stringify(plan))
   writeEntry(chat, plan.goal)
 }
 // Change the plan under the lock; fn gets the newest state and returns the next one.
-export async function updatePlan(chat, fn) {
+export async function updatePlan(chat: Chat, fn: (cur: Plan) => Plan): Promise<Plan> {
   return withLock(chat.dir, () => {
     const cur = loadPlan(chat.dir)
     const next = fn(cur)
@@ -90,13 +90,13 @@ export async function updatePlan(chat, fn) {
     return next
   })
 }
-export function initChat(chat) {
+export function initChat(chat: Chat): void {
   if (!fs.existsSync(path.join(chat.dir, 'plan.json'))) savePlan(chat, emptyPlan())
   else writeEntry(chat, loadPlan(chat.dir).goal)
 }
 
 // This chat's line in the registry. seen = 0 is the "closed" marker the viewer reads as an ended chat.
-export function writeEntry(chat, goal, seen = Date.now()) {
+export function writeEntry(chat: Chat, goal: unknown, seen = Date.now()): void {
   try {
     writeAtomic(path.join(chat.reg, `${chat.id}.json`), JSON.stringify(regEntry(chat.id, chat.cwd, goal, chat.dir, seen)))
   } catch {
@@ -105,9 +105,9 @@ export function writeEntry(chat, goal, seen = Date.now()) {
 }
 
 // Turn the gate off in every chat listed in the registry: each chat's own server applies the click on its next beat.
-export function gateOffEverywhere(reg) {
+export function gateOffEverywhere(reg: string): number {
   let n = 0
-  let names = []
+  let names: string[] = []
   try {
     names = fs.readdirSync(reg).filter(f => f.endsWith('.json'))
   } catch {
@@ -127,16 +127,16 @@ export function gateOffEverywhere(reg) {
 }
 
 // ---- messages for the agent, from the viewer ----
-export async function pushInbox(chat, prompts) {
+export async function pushInbox(chat: Chat, prompts: string[]): Promise<void> {
   if (!prompts.length) return
   await withLock(chat.dir, () => fs.appendFileSync(path.join(chat.dir, 'inbox.jsonl'), prompts.map(p => JSON.stringify({ text: p })).join('\n') + '\n', { mode: 0o600 }))
 }
-export const inboxSize = chat => readText(path.join(chat.dir, 'inbox.jsonl')).split('\n').filter(Boolean).length
+export const inboxSize = (chat: Chat): number => readText(path.join(chat.dir, 'inbox.jsonl')).split('\n').filter(Boolean).length
 // Everything waiting for the agent, removed from the inbox.
-export async function drainInbox(chat) {
+export async function drainInbox(chat: Chat): Promise<string[]> {
   return withLock(chat.dir, () => {
     const f = path.join(chat.dir, 'inbox.jsonl')
-    const out = []
+    const out: string[] = []
     for (const l of readText(f).split('\n')) {
       try {
         if (l.trim()) out.push(String(JSON.parse(l).text))
@@ -150,10 +150,10 @@ export async function drainInbox(chat) {
 }
 
 // Apply the viewer's clicks that are newer than the last one handled. What the agent should be told goes to the inbox.
-export async function applyPending(chat) {
+export async function applyPending(chat: Chat): Promise<string[]> {
   const file = path.join(chat.dir, 'actions.jsonl')
   if (!fs.existsSync(file)) return []
-  const prompts = []
+  const prompts: string[] = []
   await withLock(chat.dir, () => {
     let plan = loadPlan(chat.dir)
     const actions = parseActions(readText(file)).filter(a => (a.at ?? 0) > (plan.seen ?? 0))
@@ -170,8 +170,8 @@ export async function applyPending(chat) {
 }
 
 // ---- who is who: the hook script knows the chat's id, the MCP server does not ----
-export const writeMeta = (chat, extra) => writeAtomic(path.join(chat.dir, 'meta.json'), JSON.stringify({ id: chat.id, cwd: chat.cwd, ...extra }))
-export const readMeta = dir => {
+export const writeMeta = (chat: Chat, extra: Record<string, unknown>): void => writeAtomic(path.join(chat.dir, 'meta.json'), JSON.stringify({ id: chat.id, cwd: chat.cwd, ...extra }))
+export const readMeta = (dir: string): Record<string, any> => {
   try {
     return JSON.parse(readText(path.join(dir, 'meta.json')))
   } catch {
@@ -179,15 +179,15 @@ export const readMeta = dir => {
   }
 }
 // A small file per host process, so the MCP server (a child of the same host) can find its chat.
-const pidFile = pid => path.join(tmpRoot(), 'plan-code-pids', `${pid}.json`)
-export function writePid(pid, info) {
+const pidFile = (pid: number | string): string => path.join(tmpRoot(), 'plan-code-pids', `${pid}.json`)
+export function writePid(pid: number | string, info: Record<string, unknown>): void {
   try {
     writeAtomic(pidFile(pid), JSON.stringify({ ...info, at: Date.now() }))
   } catch {
     /* the MCP server then falls back to the id the hook passes in each call */
   }
 }
-export function readPid(pid) {
+export function readPid(pid: number | string): { id: string; cwd: string; [k: string]: unknown } | undefined {
   try {
     const j = JSON.parse(readText(pidFile(pid)))
     return typeof j.id === 'string' && typeof j.cwd === 'string' ? j : undefined
@@ -197,8 +197,8 @@ export function readPid(pid) {
 }
 
 // ---- the conversation, from the host's transcript file, for the viewer's chat panel ----
-const lastChat = new Map()
-export function mirrorChat(chat, transcript, working, since) {
+const lastChat = new Map<string, string>()
+export function mirrorChat(chat: Chat, transcript: string | undefined, working: boolean, since: number): void {
   try {
     if (!transcript || !fs.existsSync(transcript)) return
     const st = fs.statSync(transcript)

@@ -29,21 +29,56 @@ AI agents edit fast and explain later. Plan Code flips the order. The agent prop
 
 ## Quick start
 
-You need Node.js 18 or newer and Claude Code.
+You need Node.js 18 or newer. Plan Code is a local **MCP server** (`dist/bin/mcp.js`), so it works in any MCP host.
+
+### Let your AI install it (copy this prompt)
+
+Paste this into Claude Code, Codex, Gemini CLI or any agent that can run shell commands. It installs Plan Code in a fixed place, so every project shares one copy.
+
+```text
+Install Plan Code (https://github.com/NAMANIND/plan-code) on this machine, then stop.
+
+1. Check that Node.js 18 or newer is installed (`node -v`). If not, tell me and stop.
+2. Save it in ~/.plan-code/app. If that folder exists, run `git -C ~/.plan-code/app pull`; otherwise run
+   `git clone https://github.com/NAMANIND/plan-code.git ~/.plan-code/app`.
+3. Register the MCP server for my whole user account, not just this project:
+   - Claude Code: `claude mcp add --scope user plan-code -- node ~/.plan-code/app/dist/bin/mcp.js`
+   - Another host: add {"mcpServers":{"plan-code":{"command":"node","args":["<absolute path to ~/.plan-code/app>/dist/bin/mcp.js"]}}} to that host's MCP config.
+4. For Claude Code, also install the plugin so the hooks and /plancode exist:
+   `claude plugin install plan-code --marketplace NAMANIND/plan-code`
+5. Do not turn the gate on and do not edit any project files. Tell me to restart the session, then run `/plancode status`.
+```
+
+Plan Code keeps its settings (such as your theme) in `~/.plan-code/settings.json`, next to the `app` folder.
+
+### Or do it by hand: as an MCP server (any host)
+
+```
+git clone https://github.com/NAMANIND/plan-code.git
+claude mcp add plan-code -- node /path/to/plan-code/dist/bin/mcp.js
+```
+
+Or add it to your host's MCP config by hand:
+
+```json
+{
+  "mcpServers": {
+    "plan-code": { "command": "node", "args": ["/path/to/plan-code/dist/bin/mcp.js"] }
+  }
+}
+```
+
+This gives the agent `propose_plan`, `wait_for_approval` and the other plan tools, and starts the viewer at **http://127.0.0.1:1234/**. An MCP server alone cannot block an edit, so on its own the plan is a request the agent follows. For a hard gate, add the hooks below.
+
+### Or by hand: as a Claude Code plugin (MCP server + hooks + `/plancode`)
 
 ```
 /plugin install plan-code --marketplace NAMANIND/plan-code
 ```
 
-Or from a shell: `claude plugin install plan-code --marketplace NAMANIND/plan-code`.
+Or from a shell: `claude plugin install plan-code --marketplace NAMANIND/plan-code`. To try it from a clone without installing: `claude --plugin-dir /path/to/plan-code`.
 
-To try it from a clone without installing:
-
-```
-claude --plugin-dir /path/to/plan-code
-```
-
-Then run `/plancode` in a session, or ask the agent to plan a change. The viewer opens at **http://127.0.0.1:1234/**.
+Then run `/plancode` in a session, or ask the agent to plan a change. The hooks are what make the gate real: they block edits to files outside the approved plan.
 
 ## How it works
 
@@ -95,13 +130,15 @@ The viewer cannot start an agent turn, so the agent waits for it.
 ## Architecture
 
 ```
- core/state.mjs   the plan rules (merge, approve, runs, history)        shared by everyone
- core/gate.mjs    allow or deny one tool call                           shared by everyone
- core/store.mjs   the chat's files, locks, the viewer's clicks          shared by everyone
- bin/mcp.mjs      MCP server: propose_plan, wait_for_approval, ...      works in any MCP host
- bin/hook.mjs     the gate and the typed approval                       one small adapter per host
- viewer/          the local web page
+ src/core/state.ts   the plan rules (merge, approve, runs, history)       shared by everyone
+ src/core/gate.ts    allow or deny one tool call                          shared by everyone
+ src/core/store.ts   the chat's files, locks, the viewer's clicks         shared by everyone
+ src/bin/mcp.ts      MCP server: propose_plan, wait_for_approval, ...     works in any MCP host
+ src/bin/hook.ts     the gate and the typed approval                      one small adapter per host
+ src/viewer/         the local web page (server.ts, app.ts, index.html)
 ```
+
+The source is TypeScript in `src/`. The compiled JavaScript in `dist/` is committed, so running Plan Code needs only Node, no build. To change it: `npm install`, edit `src/`, then `npm test` (builds, then runs the tests). `npm run typecheck` checks types without building.
 
 An MCP server alone cannot stop an edit, because tools are things the model chooses to call. The hook is what makes the gate real, and it is the only part that differs between hosts. This version ships the Claude Code adapter.
 
@@ -109,9 +146,9 @@ An MCP server alone cannot stop an edit, because tools are things the model choo
 
 Codex CLI, Gemini CLI and Antigravity all have hooks that can block a tool call and all speak MCP. For each one the work is:
 
-1. A hook config that calls `bin/hook.mjs` on that host's events.
-2. A `claudeCall`-style function in `core/gate.mjs` that turns the host's tool call into `{ kind: 'edit', files }`. For Codex, edits arrive as `apply_patch`, so the paths come from the patch headers.
-3. A transcript reader (`core/transcript.mjs`) for that host's chat file, so the viewer's chat panel and title work.
+1. A hook config that calls `dist/bin/hook.js` on that host's events.
+2. A `claudeCall`-style function in `src/core/gate.ts` that turns the host's tool call into `{ kind: 'edit', files }`. For Codex, edits arrive as `apply_patch`, so the paths come from the patch headers.
+3. A transcript reader (`src/core/transcript.ts`) for that host's chat file, so the viewer's chat panel and title work.
 4. A check that the host allows a tool call to wait long enough for `propose_plan`, and that its hook sees the session id.
 
 Hosts with no blocking hook can still use the MCP tools and the viewer, but cannot enforce the gate.
@@ -123,12 +160,12 @@ Hosts with no blocking hook can still use the MCP tools and the viewer, but cann
 - Only files inside the project folder are gated.
 - State lives in the temp folder (`/tmp`, or `PLAN_CODE_TMP`), one folder per chat.
 - Plan Code shares its port, registry and viewer with the older Plan Gate plugin. Do not load both in the same chat, because both offer a `propose_plan` tool and the agent may pick the wrong one. Chat ids here are `pc-<session id>`, so the two never share state.
-- If the shared viewer does not start by itself: `node viewer/server.mjs --registry /tmp/plan-gate-registry --port 1234`.
+- If the shared viewer does not start by itself: `node dist/viewer/server.js --registry /tmp/plan-gate-registry --port 1234`.
 
 ## Development
 
 ```
-node --test test/*.test.mjs
+npm test
 ```
 
 The rules and hints are tested directly, the gate has its own tests, and one end-to-end test runs a real MCP server and real hook processes through propose, approve, edit, done, typed approval, a viewer message and gate off.
@@ -164,7 +201,7 @@ Plan Code is a standard Claude Code plugin. These are the three files that wire 
   "mcpServers": {
     "plan-code": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/mcp.mjs"]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/bin/mcp.js"]
     }
   }
 }
@@ -178,13 +215,13 @@ Plan Code is a standard Claude Code plugin. These are the three files that wire 
     "PreToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__plugin_plan-code_plan-code__.*|mcp__plan-code__.*",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\"", "timeout": 15 }]
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/bin/hook.js\"", "timeout": 15 }]
       }
     ],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\"", "timeout": 15 }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\"", "timeout": 15 }] }],
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\"", "timeout": 15 }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/hook.mjs\"", "timeout": 15 }] }]
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/bin/hook.js\"", "timeout": 15 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/bin/hook.js\"", "timeout": 15 }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/bin/hook.js\"", "timeout": 15 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/bin/hook.js\"", "timeout": 15 }] }]
   }
 }
 ```

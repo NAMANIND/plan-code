@@ -1,11 +1,12 @@
 import { test } from 'node:test'
-import { expect } from './expect.mjs'
+import { expect } from './expect.js'
 
-import { check, claudeCall, SHELL_WRITE } from '../core/gate.mjs'
+import { check, claudeCall, SHELL_WRITE } from '../core/gate.js'
+import type { Call, Phase, Plan, PlanNode } from '../core/types.js'
 
 const CWD = '/p/proj'
-const node = (path, phase) => ({ path, change: 'modify', phase, intent: 'why', risk: 'low' })
-const plan = (over = {}) => ({
+const node = (path: string, phase: Phase): PlanNode => ({ path, change: 'modify', phase, intent: 'why', risk: 'low' })
+const plan = (over: Partial<Plan> = {}): Plan => ({
   active: true,
   goal: 'g',
   nodes: [node('a.ts', 'approved'), node('b.ts', 'proposed'), node('c.ts', 'building')],
@@ -14,7 +15,7 @@ const plan = (over = {}) => ({
   qa: [],
   ...over,
 })
-const edit = file => ({ kind: 'edit', files: [file], tool: 'Edit' })
+const edit = (file: string): Call => ({ kind: 'edit', files: [file], tool: 'Edit' })
 
 test('an approved file is allowed and marked building', () => {
   const r = check(edit(`${CWD}/a.ts`), plan(), CWD)
@@ -69,7 +70,7 @@ test('a multi-file call is allowed only if every file in the project is approved
 })
 
 test('shell guard: redirects and in-place edits are blocked, arrows in code are not', () => {
-  const sh = command => check({ kind: 'shell', command }, plan(), CWD).decision
+  const sh = (command: string) => check({ kind: 'shell', command }, plan(), CWD).decision
   for (const bad of ['echo hi > out.txt', 'cat a >> b', 'sed -i s/a/b/ f.ts', 'sed --in-place s/a/b/ f', 'echo x | tee f.txt', 'perl -pi -e s/a/b/ f']) expect(sh(bad)).toBe('deny')
   for (const ok of ['ls -la', 'git status', 'node -e "const f = a => a"', 'npm test 2>&1', 'echo hi > /dev/null', 'grep -n "->" file.ts']) expect(sh(ok)).toBe('allow')
   expect(SHELL_WRITE.test('x => y')).toBe(false)

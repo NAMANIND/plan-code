@@ -4,18 +4,19 @@
 // in the same turn instead of stopping.
 //
 // Tools: propose_plan, wait_for_approval, plan_note, plan_changed, plan_reply, plancode.
-// The hook script (bin/hook.mjs) is the gate; this server is the conversation with the viewer.
+// The hook script (bin/hook.ts) is the gate; this server is the conversation with the viewer.
 import http from 'node:http'
 import path from 'node:path'
 import readline from 'node:readline'
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { VIEWER_PORT, approvedPaths, markChanged, mergePlan, sameFile } from '../core/state.mjs'
-import { maxRisk, riskFloor, similarFiles, symbolsIn, repoFiles, definedAt } from '../core/hints.mjs'
-import { applyPending, chatPaths, gateOffEverywhere, drainInbox, initChat, inboxSize, loadPlan, mirrorChat, readMeta, readPid, updatePlan, writeEntry } from '../core/store.mjs'
+import { VIEWER_PORT, approvedPaths, markChanged, mergePlan, sameFile } from '../core/state.js'
+import { maxRisk, riskFloor, similarFiles, symbolsIn, repoFiles, definedAt } from '../core/hints.js'
+import { applyPending, chatPaths, gateOffEverywhere, drainInbox, initChat, inboxSize, loadPlan, mirrorChat, readMeta, readPid, updatePlan, writeEntry } from '../core/store.js'
+import type { Change, Chat, Plan, PlanNode, Risk } from '../core/types.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const VIEWER = path.join(here, '..', 'viewer', 'server.mjs')
+const VIEWER = path.join(here, '..', 'viewer', 'server.js')
 const WAIT_MS = Number(process.env.PLAN_CODE_WAIT_MS) || 90_000
 
 const GUIDE =
@@ -67,15 +68,31 @@ const TOOLS = [
   },
 ]
 
-const clip = (s, n) => String(s ?? '').slice(0, n)
-const sleep = ms => new Promise(r => setTimeout(r, ms))
+type Args = Record<string, any>
+type WaitResult = { kind: 'gate-off' | 'nothing' | 'timeout'; plan: Plan } | { kind: 'said'; prompts: string[]; plan: Plan }
+interface ProposedNode {
+  path: string
+  change: Change
+  intent: string
+  risk: Risk
+  reuse: string | undefined
+  signatures: string | undefined
+  riskNote: string | undefined
+  hints: string[]
+  dependsOn: string[] | undefined
+  phase: 'proposed'
+  _given?: Risk
+}
+
+const clip = (s: unknown, n: number): string => String(s ?? '').slice(0, n)
+const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 
 // ---- which chat is calling ----
 // The hook script writes a file named after the host process, and passes the chat id in each call too. Either one
 // is enough; with neither, one chat per project folder.
-let me = null
+let me: Chat | null = null
 let loops = false
-function adopt(id, cwd) {
+function adopt(id: string, cwd: string): Chat {
   if (me && id && me.raw === id) return me
   me = chatPaths(cwd, id)
   initChat(me)
@@ -85,11 +102,11 @@ function adopt(id, cwd) {
   }
   return me
 }
-function lookup() {
+function lookup(): void {
   const p = readPid(process.ppid)
   if (p) adopt(p.id, p.cwd)
 }
-function chatFor(args) {
+function chatFor(args?: Args): Chat {
   const cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd()
   if (args && typeof args._sid === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(args._sid)) return adopt(args._sid, cwd)
   if (!me) lookup()
@@ -97,10 +114,10 @@ function chatFor(args) {
 }
 
 // ---- the shared viewer ----
-let viewerChild = null
+let viewerChild: ChildProcess | null = null
 let viewerTried = 0
-const ping = () =>
-  new Promise(resolve => {
+const ping = (): Promise<boolean> =>
+  new Promise<boolean>(resolve => {
     const req = http.get({ host: '127.0.0.1', port: VIEWER_PORT, path: '/ping', timeout: 1500 }, res => {
       let body = ''
       res.on('data', d => (body += d))
@@ -112,7 +129,7 @@ const ping = () =>
       resolve(false)
     })
   })
-async function ensureViewer(chat) {
+async function ensureViewer(chat: Chat | null): Promise<void> {
   if (!chat || process.env.PLAN_CODE_NO_VIEWER) return // the tests run without a viewer
   const link = `http://127.0.0.1:${VIEWER_PORT}/?s=${chat.id}`
   if (!(await ping())) {
@@ -128,7 +145,7 @@ async function ensureViewer(chat) {
   }
   if (loadPlan(chat.dir).viewerUrl !== link) await updatePlan(chat, s => ({ ...s, viewerUrl: link }))
 }
-function stopViewer() {
+function stopViewer(): void {
   try {
     viewerChild?.kill()
   } catch {
@@ -137,7 +154,7 @@ function stopViewer() {
 }
 
 // ---- background work, once the chat is known ----
-function startLoops() {
+function startLoops(): void {
   setInterval(() => me && void applyPending(me).catch(() => {}), 500)
   setInterval(() => {
     if (!me) return
@@ -156,7 +173,7 @@ setInterval(() => {
 
 // ---- waiting for the person ----
 // Returns once something needs the agent's attention, or after `ms`.
-async function waitForDecision(chat, ms) {
+async function waitForDecision(chat: Chat, ms: number): Promise<WaitResult> {
   const end = Date.now() + ms
   for (;;) {
     await applyPending(chat)
@@ -169,7 +186,7 @@ async function waitForDecision(chat, ms) {
     await sleep(300)
   }
 }
-function describe(d) {
+function describe(d: WaitResult): string {
   const files = approvedPaths(d.plan)
   const todo = d.plan.nodes.filter(n => n.phase === 'proposed').map(n => n.path)
   switch (d.kind) {
@@ -185,19 +202,19 @@ function describe(d) {
 }
 
 // ---- the tools ----
-async function proposePlan(args) {
+async function proposePlan(args: Args): Promise<string> {
   const chat = chatFor(args)
   const goal = clip(args.goal, 300)
-  const raw = Array.isArray(args.nodes) ? args.nodes.slice(0, 80) : []
+  const raw: any[] = Array.isArray(args.nodes) ? args.nodes.slice(0, 80) : []
   if (!goal || raw.length === 0) throw new Error('propose_plan needs a goal and at least one node')
   // The tool checks the plan: path rules can only raise a risk, and the repo is searched for duplicates.
   const files = repoFiles(chat.cwd)
   let searches = 0
-  const nodes = []
+  const nodes: ProposedNode[] = []
   for (const n of raw) {
     if (!n || typeof n.path !== 'string' || !n.path.trim()) continue
-    const change = ['new', 'modify', 'delete'].includes(n.change) ? n.change : 'modify'
-    const given = ['low', 'medium', 'high'].includes(n.risk) ? n.risk : 'medium'
+    const change: Change = ['new', 'modify', 'delete'].includes(n.change) ? n.change : 'modify'
+    const given: Risk = ['low', 'medium', 'high'].includes(n.risk) ? n.risk : 'medium'
     const floor = riskFloor(n.path, change)
     const risk = maxRisk(given, floor.risk)
     const hints = (change === 'new' ? similarFiles(n.path, files) : []).map(f => `Similar file already exists: ${f}`)
@@ -208,7 +225,7 @@ async function proposePlan(args) {
     }
     const reasons = floor.why.join(', ')
     const riskNote = risk !== given ? `Raised from ${given}: ${reasons}` : reasons || undefined
-    const dependsOn = Array.isArray(n.dependsOn) ? n.dependsOn.filter(d => typeof d === 'string' && d.trim()).map(d => d.slice(0, 300)).slice(0, 12) : undefined
+    const dependsOn = Array.isArray(n.dependsOn) ? n.dependsOn.filter((d: unknown): d is string => typeof d === 'string' && !!d.trim()).map((d: string) => d.slice(0, 300)).slice(0, 12) : undefined
     nodes.push({
       path: clip(n.path, 400),
       change,
@@ -229,9 +246,9 @@ async function proposePlan(args) {
   ]
   for (const n of nodes) delete n._given
   // Merged against the newest state in one step, so an approval clicked during the scan above is never lost.
-  let merged = []
+  let merged: string[] = []
   await updatePlan(chat, s => {
-    const m = mergePlan(s, goal, nodes)
+    const m = mergePlan(s, goal, nodes as unknown as PlanNode[])
     merged = m.notes
     return m.state
   })
@@ -245,12 +262,12 @@ async function proposePlan(args) {
   const d = await waitForDecision(chat, WAIT_MS)
   return `Plan shown to the user${link ? ` at ${link}` : ''}. ${describe(d)}${kept}${checks}`
 }
-async function waitForApproval(args) {
+async function waitForApproval(args: Args): Promise<string> {
   const chat = chatFor(args)
   await ensureViewer(chat)
   return describe(await waitForDecision(chat, WAIT_MS))
 }
-async function planNote(args) {
+async function planNote(args: Args): Promise<string> {
   const chat = chatFor(args)
   const path_ = clip(args.path, 400)
   const why = clip(args.why, 600)
@@ -261,7 +278,7 @@ async function planNote(args) {
   }))
   return 'noted'
 }
-async function planChanged(args) {
+async function planChanged(args: Args): Promise<string> {
   const chat = chatFor(args)
   const p = clip(args.path, 400)
   const s = await updatePlan(chat, cur => ({ ...cur, nodes: markChanged(cur.nodes, x => sameFile(x, p), clip(args.summary, 600)) }))
@@ -271,13 +288,13 @@ async function planChanged(args) {
   if (todo.length && s.active && !s.manualOff) return `noted. Everything approved is written. Still waiting for the user's approval of: ${todo.join(', ')}. Call wait_for_approval; do not stop.`
   return 'noted'
 }
-async function planReply(args) {
+async function planReply(args: Args): Promise<string> {
   const chat = chatFor(args)
-  await updatePlan(chat, s => ({ ...s, qa: [...s.qa, { role: 'claude', text: clip(args.text, 2000) }].slice(-100) }))
+  await updatePlan(chat, s => ({ ...s, qa: [...s.qa, { role: 'claude' as const, text: clip(args.text, 2000) }].slice(-100) }))
   return 'posted to the viewer'
 }
-const quitViewer = () =>
-  new Promise(resolve => {
+const quitViewer = (): Promise<boolean> =>
+  new Promise<boolean>(resolve => {
     const req = http.request({ host: '127.0.0.1', port: VIEWER_PORT, path: '/quit', method: 'POST', headers: { 'x-plan-code': 'quit' }, timeout: 1500 }, res => {
       res.resume()
       res.on('end', () => resolve(true))
@@ -289,7 +306,7 @@ const quitViewer = () =>
     })
     req.end()
   })
-async function plancode(args) {
+async function plancode(args: Args): Promise<string> {
   const chat = chatFor(args)
   if (args.action === 'quit') {
     const n = gateOffEverywhere(chat.reg)
@@ -306,12 +323,12 @@ async function plancode(args) {
   if (!s.active) return 'Plan gate is off.' + elicit
   return `Plan gate is on. Edits are blocked until the user approves files. Viewer: ${link}` + elicit
 }
-const HANDLERS = { propose_plan: proposePlan, wait_for_approval: waitForApproval, plan_note: planNote, plan_changed: planChanged, plan_reply: planReply, plancode }
+const HANDLERS: Record<string, (args: Args) => Promise<string>> = { propose_plan: proposePlan, wait_for_approval: waitForApproval, plan_note: planNote, plan_changed: planChanged, plan_reply: planReply, plancode }
 
 // ---- JSON-RPC over stdio, one message per line ----
 let clientElicits = false // whether the host can show a native form for a server's question (MCP elicitation)
-const send = m => process.stdout.write(JSON.stringify(m) + '\n')
-async function handle(msg) {
+const send = (m: unknown): boolean => process.stdout.write(JSON.stringify(m) + '\n')
+async function handle(msg: any): Promise<unknown> {
   const { id, method, params } = msg
   if (id === undefined) return // a notification, such as notifications/initialized
   try {
@@ -327,12 +344,12 @@ async function handle(msg) {
       try {
         const text = await fn(params.arguments ?? {})
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } })
-      } catch (e) {
+      } catch (e: any) {
         return send({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: String(e?.message ?? e) }] } })
       }
     }
     return send({ jsonrpc: '2.0', id, error: { code: -32601, message: `no such method ${method}` } })
-  } catch (e) {
+  } catch (e: any) {
     send({ jsonrpc: '2.0', id, error: { code: -32603, message: String(e?.message ?? e) } })
   }
 }

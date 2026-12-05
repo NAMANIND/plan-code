@@ -1,7 +1,7 @@
 import { test } from 'node:test'
-import { expect } from './expect.mjs'
+import { expect } from './expect.js'
 
-import { maxRisk, riskFloor, similarFiles, symbolsIn } from '../core/hints.mjs'
+import { maxRisk, riskFloor, similarFiles, symbolsIn } from '../core/hints.js'
 
 test('database, auth, dependency and CI paths are high', () => {
   for (const p of ['src/db/schema.ts', 'migrations/001_init.sql', 'src/auth/session.ts', 'package.json', 'pnpm-lock.yaml', '.env.local', '.github/workflows/ci.yml', 'Dockerfile']) {

@@ -9,32 +9,35 @@
 //   SessionStart/End  the chat's line in the registry
 // A hook that fails lets the call through: a broken hook must never lock the person out of their own project.
 import { spawnSync } from 'node:child_process'
-import { abandonRun, applyAction, approvedPaths, finishRun, isApproval } from '../core/state.mjs'
-import { check, claudeCall } from '../core/gate.mjs'
-import { applyPending, chatPaths, drainInbox, initChat, loadPlan, mirrorChat, pushInbox, readMeta, updatePlan, writeEntry, writeMeta, writePid } from '../core/store.mjs'
+import { abandonRun, applyAction, approvedPaths, finishRun, isApproval } from '../core/state.js'
+import { check, claudeCall } from '../core/gate.js'
+import { applyPending, chatPaths, drainInbox, initChat, loadPlan, mirrorChat, pushInbox, readMeta, updatePlan, writeEntry, writeMeta, writePid } from '../core/store.js'
+import type { Plan } from '../core/types.js'
 
 const OWN = /^mcp__(?:plugin_plan-code_plan-code|plan-code)__/
 
-async function readStdin() {
+async function readStdin(): Promise<string> {
   let s = ''
   for await (const c of process.stdin) s += c
   return s
 }
-const out = o => process.stdout.write(JSON.stringify(o) + '\n')
-const parentOf = pid => {
+const out = (o: unknown): void => {
+  process.stdout.write(JSON.stringify(o) + '\n')
+}
+const parentOf = (pid: number): number => {
   const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' })
   const n = parseInt(String(r.stdout).trim(), 10)
   return Number.isFinite(n) && n > 1 ? n : 0
 }
 
-async function main() {
-  const input = JSON.parse(await readStdin())
+async function main(): Promise<void> {
+  const input: any = JSON.parse(await readStdin())
   const ev = input.hook_event_name
   const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd()
   const chat = chatPaths(cwd, input.session_id)
   initChat(chat)
   const meta = readMeta(chat.dir)
-  const remember = extra => writeMeta(chat, { ...meta, transcript: input.transcript_path || meta.transcript, ...extra })
+  const remember = (extra: Record<string, unknown>): void => writeMeta(chat, { ...meta, transcript: input.transcript_path || meta.transcript, ...extra })
 
   if (ev === 'SessionStart') {
     remember({ working: false, since: 0 })
@@ -56,7 +59,7 @@ async function main() {
     await applyPending(chat)
     // A short typed "approved" approves everything waiting and starts the run, the same as the Approve button.
     if (isApproval(input.prompt)) {
-      let prompt
+      let prompt: string | undefined
       await updatePlan(chat, s => {
         if (!s.active || !s.nodes.some(n => n.phase === 'proposed')) return s
         const r = applyAction(s, { type: 'approveBuild' })
@@ -80,10 +83,11 @@ async function main() {
     }
     const call = { ...claudeCall(tool, input.tool_input), tool }
     if (call.kind === 'other') return
-    let result
+    let result: ReturnType<typeof check> | undefined
     await updatePlan(chat, cur => {
-      result = check(call, cur, cwd, input.tool_use_id || '')
-      return result.plan
+      const r = check(call, cur, cwd, input.tool_use_id || '')
+      result = r
+      return r.plan
     })
     if (result?.decision === 'deny') out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: result.reason } })
     return
@@ -96,14 +100,14 @@ async function main() {
     const s = loadPlan(chat.dir)
     const left = approvedPaths(s)
     // Approved files are still unwritten: keep going once. If it stops again anyway, the run ends below.
-    if (s.active && !s.manualOff && s.run === 'running' && left.length && !input.stop_hook_active && s.run !== 'paused') {
+    if (s.active && !s.manualOff && s.run === 'running' && left.length && !input.stop_hook_active) {
       return out({ decision: 'block', reason: `[plan-code] These approved files are not written yet: ${left.join(', ')}. Write them now (plan_note before each, plan_changed after), or tell the user why you cannot.` })
     }
     remember({ working: false, since: 0 })
     // Save the conversation as it stands now, so a chat that ends right after this stop never keeps a cut-off history.
     mirrorChat(chat, input.transcript_path || meta.transcript, false, 0)
     // Stopped again with approved files unwritten: they go back to waiting. Otherwise the run ends the usual way.
-    await updatePlan(chat, cur => (cur.run !== 'running' ? cur : left.length && input.stop_hook_active ? abandonRun(cur) : finishRun(cur)))
+    await updatePlan(chat, (cur: Plan) => (cur.run !== 'running' ? cur : left.length && input.stop_hook_active ? abandonRun(cur) : finishRun(cur)))
   }
 }
 
