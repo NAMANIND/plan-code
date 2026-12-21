@@ -3,18 +3,20 @@
 <style>
 *{box-sizing:border-box;margin:0}
 :root{--bg:#F6F1EA;--ink:#2B2926;--mut:#7A7167;--acc:#C15F3C;--card:#FFFDF9;--line:#E4DACB;--ok:#3F8F5B;--bad:#C0392B}
-body{width:1600px;height:900px;background:var(--bg);color:var(--ink);font-family:-apple-system,"SF Pro Display","Helvetica Neue",Arial,sans-serif;padding:64px 72px;position:relative;overflow:hidden}
+body{width:1600px;height:900px;background:var(--bg);color:var(--ink);font-family:-apple-system,"SF Pro Display","Helvetica Neue",Arial,sans-serif;padding:52px 72px;position:relative;overflow:hidden}
 .top{display:flex;align-items:center;gap:20px}
-.logo{width:64px;height:64px}
-h1{font-size:44px;letter-spacing:-1px}
-.sub{font-size:26px;color:var(--mut);margin-top:14px}
+.logo{width:56px;height:56px}
+h1{font-size:38px;letter-spacing:-1px}
+.hero{font-size:78px;font-weight:900;letter-spacing:-3px;line-height:1.02;margin-top:34px}
+.hero em{font-style:normal;color:var(--acc)}
+.sub{font-size:28px;color:var(--mut);margin-top:16px}
 .sub b{color:var(--ink)}
-.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;margin-top:70px}
-.step{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:26px 24px;height:450px;position:relative}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:28px;margin-top:44px}
+.step{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:24px 24px;height:470px;position:relative}
 .n{width:34px;height:34px;border-radius:50%;background:var(--ink);color:#fff;font-weight:700;display:grid;place-items:center;font-size:17px}
-.step h2{font-size:25px;margin:16px 0 6px;letter-spacing:-.4px}
-.step p{font-size:17px;color:var(--mut);line-height:1.4;height:70px}
-.mock{margin-top:14px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:14px;line-height:2.1}
+.step h2{font-size:30px;margin:16px 0 6px;letter-spacing:-.4px}
+.step p{font-size:20px;color:var(--mut);line-height:1.38;height:84px}
+.mock{margin-top:14px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:16px;line-height:2.05}
 .row{display:flex;align-items:center;gap:10px;white-space:nowrap}
 .tag{margin-left:auto;font-size:12px;padding:2px 8px;border-radius:99px;font-family:-apple-system,Arial,sans-serif;font-weight:600}
 .hi{background:#FBE3DA;color:var(--acc)}.lo{background:#E6F2EA;color:var(--ok)}.md{background:#F3EBD3;color:#9A7B1E}
@@ -23,12 +25,13 @@ h1{font-size:44px;letter-spacing:-1px}
 .btn{margin-top:12px;background:var(--acc);color:#fff;text-align:center;padding:12px;border-radius:12px;font-weight:700;font-family:-apple-system,Arial,sans-serif;font-size:17px}
 .dot{width:12px;height:12px;border-radius:50%;flex:none}
 .arrow{position:absolute;right:-26px;top:50%;font-size:26px;color:var(--acc);z-index:2}
-.foot{position:absolute;left:72px;right:72px;bottom:44px;display:flex;justify-content:space-between;font-size:20px;color:var(--mut)}
+.foot{position:absolute;left:72px;right:72px;bottom:38px;display:flex;justify-content:space-between;font-size:22px;color:var(--mut)}
 .foot b{color:var(--ink)}
 .deny{color:var(--bad)}
 </style></head><body>
 <div class="top"><img class="logo" src="logo.svg" alt="Plan Code logo"><h1>Plan Code</h1></div>
-<div class="sub"><b>Review your AI&rsquo;s code before it is even written.</b> Every change planned, with a reason.</div>
+<div class="hero">Review AI code <em>before it&rsquo;s written.</em></div>
+<div class="sub">The agent plans every file first, with a reason. You approve. A hook blocks the rest.</div>
 <div class="steps">
  <div class="step"><div class="n">1</div><h2>Agent proposes</h2><p>Every file it wants to create, change or delete, with a reason and a risk level.</p>
   <div class="mock">
@@ -48,8 +51,8 @@ h1{font-size:44px;letter-spacing:-1px}
   <div class="mock">
    <div class="row"><span class="dot" style="background:var(--ok)"></span> edit login.ts: allowed</div>
    <div class="row"><span class="dot" style="background:var(--ok)"></span> edit Form.tsx: allowed</div>
-   <div class="row deny"><span class="dot" style="background:var(--bad)"></span> edit migrate_04.sql: blocked</div>
-   <div class="row deny"><span class="dot" style="background:var(--bad)"></span> edit .env: blocked</div>
+   <div class="row deny"><span class="dot" style="background:var(--bad)"></span> edit migrate.sql: blocked</div>
+   <div class="row deny"><span class="dot" style="background:var(--bad)"></span> edit invoice.ts: blocked</div>
   </div><span class="arrow">›</span></div>
  <div class="step"><div class="n">4</div><h2>You watch it build</h2><p>Live view of each file, what changed and why. You stay in the loop the whole way.</p>
   <div class="mock">
@@ -58,5 +61,5 @@ h1{font-size:44px;letter-spacing:-1px}
    <div class="row" style="color:var(--mut)">○ login.test.ts<span class="tag md">next</span></div>
   </div></div>
 </div>
-<div class="foot"><span><b>No more black box.</b> For engineers who own what they ship.</span><span>Local · 127.0.0.1 · 0 dependencies · MCP · MIT &nbsp; github.com/NAMANIND/plan-code</span></div>
+<div class="foot"><span><b>Built for Claude Code.</b> Adapters for other agents. Local · MIT</span><span>github.com/NAMANIND/plan-code</span></div>
 </body></html>

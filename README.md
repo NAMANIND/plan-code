@@ -16,6 +16,11 @@
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2B2926">
 </p>
 
+<p align="center">
+  <a href="assets/plan-code-launch.mp4"><img src="assets/how-it-works.png" alt="How Plan Code works: the agent proposes, you approve, the gate holds, you watch it build" width="860"></a><br>
+  <a href="assets/plan-code-launch.mp4"><strong>Watch the 20-second video</strong></a>
+</p>
+
 ---
 
 ## Why Plan Code
