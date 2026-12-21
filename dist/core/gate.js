@@ -1,7 +1,7 @@
 // Plan Code gate: should this tool call go ahead? Pure: a call and the plan in, a decision and the next plan out.
 // An adapter turns its provider's tool call into { kind, files | command }; the rules here are the same for everyone.
-import path from 'node:path';
 import { findNode, sameFile } from './state.js';
+import { absPath, within } from './paths.js';
 // Best effort: shell writes that bypass the edit tools.
 // A redirect counts only after whitespace or line start, so "=>" and "->" in code never match.
 export const SHELL_WRITE = /(^|\s)\d?>{1,2}\s*(?!\/dev\/|&)[^\s|&;<>]+|\bsed\s+(-[a-z]*i|--in-place)|\btee\b|\bperl\s+-[a-z]*i/;
@@ -25,7 +25,7 @@ export function claudeCall(tool, input = {}) {
     return { kind: 'other' };
 }
 // Only files inside the project folder are gated. Unknown folder: gate everything.
-const inProject = (cwd, file) => cwd === '' || file.startsWith(cwd.replace(/\/$/, '') + '/');
+const inProject = (cwd, file) => cwd === '' || within(cwd, file);
 // A plain `rm`, `mv` or `cp` on files the plan approves: the one shell file change the gate lets through, because the
 // edit tools cannot delete or rename. Strict on purpose: one simple command (no chaining, quotes, globs, redirects or
 // substitution), only -f/-i/-v flags, and every path inside the project and approved (cp: the destination).
@@ -42,7 +42,7 @@ function planFileOp(command, plan, cwd) {
     const args = rest.filter(t => !t.startsWith('-'));
     if (args.length < (verb === 'rm' ? 1 : 2))
         return null;
-    const abs = args.map(a => (path.isAbsolute(a) ? a : path.resolve(cwd || '/', a)));
+    const abs = args.map(a => absPath(cwd, a));
     if (!abs.every(f => inProject(cwd, f)))
         return null;
     // rm and mv change every path named; cp changes only its destination.
@@ -70,7 +70,7 @@ export function check(call, plan, cwd, callId = '') {
         return { decision: 'allow', plan };
     let next = plan;
     for (const raw of call.files ?? []) {
-        const file = path.isAbsolute(raw) ? raw : path.resolve(cwd || '/', raw);
+        const file = absPath(cwd, raw);
         if (!inProject(cwd, file))
             continue;
         if (next.run === 'paused')

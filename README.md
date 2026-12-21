@@ -185,7 +185,8 @@ To add a host: write `src/adapters/<host>.ts` that turns the host's tool call in
 - The gate is a pattern match, not a sandbox: the shell guard blocks redirects and in-place edits only.
 - A hook that fails lets the call through, so a bug never locks you out of your own project.
 - Only files inside the project folder are gated.
-- State lives in the temp folder (`/tmp`, or `PLAN_CODE_TMP`), one folder per chat.
+- State lives in the temp folder (`/tmp` on macOS and Linux, the system temp folder on Windows, or `PLAN_CODE_TMP`), one folder per chat.
+- Windows: paths are normalised (backslashes, drive-letter case) and the parent-process lookup uses PowerShell instead of `ps`. This is covered by tests that simulate Windows paths, but it has not been run on a real Windows machine yet. Reports welcome.
 - Plan Code shares its port, registry and viewer with the older Plan Gate plugin. Do not load both in the same chat, because both offer a `propose_plan` tool and the agent may pick the wrong one. Chat ids here are `pc-<session id>`, so the two never share state.
 - If the shared viewer does not start by itself: `node dist/viewer/server.js --registry /tmp/plan-gate-registry --port 1234`.
 

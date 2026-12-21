@@ -1,6 +1,8 @@
 // Automatic hints on plan nodes. Pure rules, plus two small searches of the repo.
 //   riskFloor: the lowest risk a path can have, whatever the agent says about it
 //   symbolsIn / similarFiles: where the agent may be about to duplicate something that already exists
+import fs from 'node:fs';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 const ORDER = { low: 0, medium: 1, high: 2 };
 export const maxRisk = (a, b) => (ORDER[a] >= ORDER[b] ? a : b);
@@ -57,7 +59,8 @@ export function symbolsIn(signatures) {
 }
 const stemOf = (p) => (p.split('/').pop() ?? '').replace(/\.(test|spec)(?=\.)/, '').replace(/\.[^.]+$/, '');
 // Existing files whose name looks like the planned one. Same folder first; at most three.
-export function similarFiles(path, all) {
+export function similarFiles(rawPath, all) {
+    const path = rawPath.replace(/\\/g, '/');
     const stem = stemOf(path).toLowerCase();
     if (stem.length < 4)
         return [];
@@ -77,18 +80,59 @@ export function similarFiles(path, all) {
 }
 // ---- searches of the project folder (best effort: any failure means "nothing found") ----
 const run = (cmd, args, cwd) => spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 5000, maxBuffer: 8_000_000 });
-// Files of the project: git when there is a repo, else a bounded find.
+// Bounded walk of the project folder, for machines without git or `find` (Windows) or outside a repo.
+function walkFiles(root, dir = '', depth = 0, out = []) {
+    if (depth > 6 || out.length > 20000)
+        return out;
+    let names = [];
+    try {
+        names = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+    }
+    catch {
+        return out;
+    }
+    for (const d of names) {
+        if (d.name === 'node_modules' || d.name === '.git')
+            continue;
+        const rel = dir ? dir + '/' + d.name : d.name;
+        if (d.isDirectory())
+            walkFiles(root, rel, depth + 1, out);
+        else if (d.isFile())
+            out.push(rel);
+    }
+    return out;
+}
+// Files of the project: git when there is a repo, else a bounded walk.
 export function repoFiles(cwd) {
     const git = run('git', ['ls-files', '-co', '--exclude-standard'], cwd);
     if (git.status === 0)
-        return git.stdout.split('\n').filter(Boolean);
-    const find = run('find', ['.', '-maxdepth', '6', '-type', 'f', '-not', '-path', '*/node_modules/*', '-not', '-path', '*/.git/*'], cwd);
-    return find.status === 0 ? find.stdout.split('\n').filter(Boolean).map(p => p.replace(/^\.\//, '')) : [];
+        return git.stdout.split(/\r?\n/).filter(Boolean);
+    return walkFiles(cwd);
 }
 // Where a name is already declared in the project, as "file:line", or undefined.
 export function definedAt(cwd, name) {
     const rx = `(function|class|const|let|var|type|interface|enum|def)[[:space:]]+${name}([^A-Za-z0-9_]|$)`;
     const r = run('grep', ['-rnE', rx, '--exclude-dir=node_modules', '--exclude-dir=.git', '--exclude-dir=dist', '.'], cwd);
-    const line = r.status === 0 ? String(r.stdout).split('\n').find(Boolean) : undefined;
-    return line ? line.replace(/^\.\//, '').split(':').slice(0, 2).join(':') : undefined;
+    if (!r.error) {
+        const line = r.status === 0 ? String(r.stdout).split('\n').find(Boolean) : undefined;
+        return line ? line.replace(/^\.\//, '').split(':').slice(0, 2).join(':') : undefined;
+    }
+    // No grep (Windows): look through the source files ourselves.
+    if (!/^[A-Za-z0-9_$]+$/.test(name))
+        return undefined;
+    const re = new RegExp(`(function|class|const|let|var|type|interface|enum|def)\\s+${name}([^A-Za-z0-9_]|$)`);
+    for (const f of repoFiles(cwd).filter(f => !f.startsWith('dist/') && /\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|php|cs)$/.test(f)).slice(0, 5000)) {
+        let text = '';
+        try {
+            text = fs.readFileSync(path.join(cwd, f), 'utf8');
+        }
+        catch {
+            continue;
+        }
+        const lines = text.split('\n');
+        for (let i = 0; i < lines.length; i++)
+            if (re.test(lines[i]))
+                return `${f}:${i + 1}`;
+    }
+    return undefined;
 }

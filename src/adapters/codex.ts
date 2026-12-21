@@ -6,6 +6,7 @@
 // The deny output Codex documents is the same shape Claude Code uses, so hook.ts needs no change there.
 import path from 'node:path'
 import { check } from '../core/gate.js'
+import { absPath } from '../core/paths.js'
 import type { Call, Plan, RawMessage, ToolUse } from '../core/types.js'
 
 export interface CodexCall extends Call {
@@ -91,7 +92,7 @@ export function checkCodex(call: CodexCall, plan: Plan, cwd: string, callId = ''
 }
 
 // Resolve the files of a call the way the gate does; handy for tests and the viewer.
-export const resolveAgainst = (cwd: string, f: string): string => (path.isAbsolute(f) ? f : path.resolve(cwd || '/', f))
+export const resolveAgainst = (cwd: string, f: string): string => absPath(cwd, f)
 
 // ---- Codex rollout files (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl) ----
 // Codex says the transcript format "isn't a stable interface for hooks and may change". This reader follows the

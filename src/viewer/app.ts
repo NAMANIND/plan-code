@@ -230,7 +230,7 @@ interface Dot { g: string; cls: string; t: string; pill?: boolean }
 
   // ---- plan -> entries keyed by repo-relative path ----
   function norm(p: string) {
-    p = String(p).replace(/^\.\//, '')
+    p = String(p).replace(/\\/g, '/').replace(/^\.\//, '')
     if (ROOT && p.indexOf(ROOT + '/') === 0) p = p.slice(ROOT.length + 1)
     return p
   }

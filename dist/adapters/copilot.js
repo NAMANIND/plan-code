@@ -9,7 +9,7 @@
 //  - command preToolUse hooks fail closed (crash or non-zero exit denies), timeouts fail open
 // The docs do NOT list the argument names of edit/create/apply_patch, so the path is read from the usual names and a
 // call whose path cannot be found is refused (fail closed), never guessed.
-import { spawnSync } from 'node:child_process';
+import { parentOf } from '../core/proc.js';
 import { check } from '../core/gate.js';
 import { applyPending, chatPaths, initChat, readMeta, updatePlan, writeMeta, writePid } from '../core/store.js';
 const OWN = /(^|[_-])plan-code([_-]|$)|^mcp__(?:plugin_plan-code_plan-code|plan-code)__/;
@@ -77,11 +77,6 @@ export function parseCopilotPreToolUse(raw) {
     return { ...base, call: { kind: 'other', tool } };
 }
 export const denyOutput = (reason) => ({ permissionDecision: 'deny', permissionDecisionReason: reason });
-const parentOf = (pid) => {
-    const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' });
-    const n = parseInt(String(r.stdout).trim(), 10);
-    return Number.isFinite(n) && n > 1 ? n : 0;
-};
 // Runs one hook call. Returns the JSON to print on stdout, or undefined to print nothing (Copilot's default flow).
 export async function runCopilot(raw) {
     const p = parseCopilotPreToolUse(raw);

@@ -7,6 +7,7 @@
 // Hooks that fail open for user/workspace hooks (non-zero exit, bad JSON, timeout), so every decision is printed, exit 0.
 import path from 'node:path'
 import { check } from '../core/gate.js'
+import { toPosix } from '../core/paths.js'
 import { chatPaths, initChat, readMeta, updatePlan, writeMeta, writePid, applyPending } from '../core/store.js'
 import type { Call, Plan } from '../core/types.js'
 
@@ -62,7 +63,7 @@ export function decidePreToolUse(input: any, plan: Plan, cwd: string): { out?: o
 export async function handleAntigravity(input: any, write: (o: unknown) => void, ppids: number[] = []): Promise<void> {
   const ev = input.hookEventName
   const root = Array.isArray(input.workspacePaths) && typeof input.workspacePaths[0] === 'string' ? input.workspacePaths[0] : ''
-  const cwd = path.resolve(root || (typeof input.cwd === 'string' ? input.cwd : '') || process.cwd())
+  const cwd = toPosix(path.resolve(root || (typeof input.cwd === 'string' ? input.cwd : '') || process.cwd()))
   const sid = String(input.rootConversationId || input.conversationId || '')
   const chat = { ...chatPaths(cwd, sid || undefined), provider: 'antigravity' }
   initChat(chat)

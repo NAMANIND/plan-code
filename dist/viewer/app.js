@@ -231,7 +231,7 @@
     var RISK_HINT = { low: 'Low risk: small and easy to undo', medium: 'Medium risk: shared code, look closer', high: 'High risk: database, auth, dependencies or CI' };
     // ---- plan -> entries keyed by repo-relative path ----
     function norm(p) {
-        p = String(p).replace(/^\.\//, '');
+        p = String(p).replace(/\\/g, '/').replace(/^\.\//, '');
         if (ROOT && p.indexOf(ROOT + '/') === 0)
             p = p.slice(ROOT.length + 1);
         return p;

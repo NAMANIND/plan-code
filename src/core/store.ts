@@ -9,19 +9,22 @@
 //   <registry>/<id>.json       this chat's line in the registry the one viewer lists chats from
 // The hook script and the MCP server are separate processes, so every read-change-write goes through a lock.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { emptyPlan, applyAction, parseActions, regEntry, registryDir, stateDir, hashOf, chatLines } from './state.js'
 import { messagesFromTranscript } from './transcript.js'
 import { messagesFromCodexRollout } from '../adapters/codex.js'
+import { toPosix } from './paths.js'
 import { cleanProvider } from './providers.js'
 import type { Chat, Plan } from './types.js'
 
-export const tmpRoot = (): string => process.env.PLAN_CODE_TMP || '/tmp'
+export const tmpRoot = (): string => process.env.PLAN_CODE_TMP || (process.platform === 'win32' ? os.tmpdir() : '/tmp')
 
 // Where one chat keeps its files. No session id (a host that does not give one): one chat per project folder.
 // `raw` is the host's own session id. The chat id is "pc-" plus it, so Plan Code never shares a state folder or a
 // registry line with the Plan Gate plugin, even when both are loaded in the same session.
 export function chatPaths(cwd: string, sid?: string): Chat {
+  cwd = toPosix(cwd)
   const raw = sid || hashOf(cwd)
   const id = `pc-${raw}`
   const tmp = tmpRoot()

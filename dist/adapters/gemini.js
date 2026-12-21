@@ -10,7 +10,7 @@
 // as in the Claude adapter, so a bug in the store never locks the person out.
 // Transcript: Gemini documents transcript_path only as "Absolute path to session transcript JSON" with no format, so no
 // reader is shipped: the viewer's chat panel stays empty for Gemini chats (the plan, gate and approval all still work).
-import { spawnSync } from 'node:child_process';
+import { parentOf } from '../core/proc.js';
 import { abandonRun, applyAction, approvedPaths, finishRun, isApproval } from '../core/state.js';
 import { check } from '../core/gate.js';
 import { applyPending, chatPaths, drainInbox, initChat, loadPlan, pushInbox, readMeta, updatePlan, writeEntry, writeMeta, writePid } from '../core/store.js';
@@ -40,11 +40,6 @@ export function geminiBeforeTool(input, plan, cwd) {
     const r = check(call, plan, cwd, '');
     return { out: r.decision === 'deny' ? deny(r.reason ?? 'plan-code: denied') : allow(), plan: r.plan };
 }
-const parentOf = (pid) => {
-    const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' });
-    const n = parseInt(String(r.stdout).trim(), 10);
-    return Number.isFinite(n) && n > 1 ? n : 0;
-};
 const out = (o) => void process.stdout.write(JSON.stringify(o) + '\n');
 export async function runGemini(raw) {
     let input;

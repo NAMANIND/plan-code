@@ -3,6 +3,7 @@
 //
 // A plan is { active, manualOff?, goal, nodes, violations, log, qa, run?, lastBatch?, seen?, viewerUrl? }.
 // A node is { path, change, phase, intent, risk, ... } and moves proposed -> approved -> building -> done.
+import { toPosix } from './paths.js';
 export const hashOf = (s) => {
     let h = 5381;
     for (let i = 0; i < s.length; i++)
@@ -11,10 +12,10 @@ export const hashOf = (s) => {
 };
 // One folder per chat: the project plus the session id, so two chats in one project never share a plan.
 // The folder keeps the "plan-gate-" prefix because the shared viewer only reads folders named that way.
-export const stateDir = (tmp, cwd, sid = '') => `${tmp.replace(/\/$/, '')}/plan-gate-${hashOf(sid ? cwd + '\0' + sid : cwd)}`;
+export const stateDir = (tmp, cwd, sid = '') => `${tmp.replace(/[\\/]+$/, '')}/plan-gate-${hashOf(sid ? toPosix(cwd) + '\0' + sid : toPosix(cwd))}`;
 export const emptyPlan = () => ({ active: false, goal: '', nodes: [], violations: [], log: [], qa: [] });
 // ---- the registry: every chat writes one small entry, and the single viewer reads them all ----
-export const registryDir = (tmp) => `${tmp.replace(/\/$/, '')}/plan-gate-registry`;
+export const registryDir = (tmp) => `${tmp.replace(/[\\/]+$/, '')}/plan-gate-registry`;
 export const ENTRY_MAX_AGE = 60_000; // a chat silent for longer than this is no longer running
 export const regEntry = (id, cwd, goal, dir, now, provider) => ({ id, cwd, goal: String(goal).slice(0, 200), dir, seen: now, ...(provider ? { provider } : {}) });
 export function parseEntry(text) {
@@ -332,8 +333,13 @@ export function applyAction(s, a) {
     }
 }
 // ---- files that match a plan node ----
-const norm = (p) => p.replace(/^\.\//, '');
-export const sameFile = (node, file) => file === norm(node) || file.endsWith('/' + norm(node));
+// Plan paths come from the agent: a backslash there is a Windows separator, never a filename character.
+const norm = (p) => toPosix(p.replace(/\\/g, '/')).replace(/^\.\//, '');
+export const sameFile = (node, file) => {
+    const f = toPosix(file);
+    const n = norm(node);
+    return f === n || f.endsWith('/' + n);
+};
 // Several nodes can match one file (duplicates): an approved one wins over a proposed one.
 export const findNode = (s, file) => {
     const hits = s.nodes.filter(n => sameFile(n.path, file));

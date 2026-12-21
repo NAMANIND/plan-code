@@ -8,7 +8,7 @@
 //   Stop              keep going while approved files are unwritten; otherwise end the run
 //   SessionStart/End  the chat's line in the registry
 // A hook that fails lets the call through: a broken hook must never lock the person out of their own project.
-import { spawnSync } from 'node:child_process';
+import { parentOf } from '../core/proc.js';
 import { abandonRun, applyAction, approvedPaths, finishRun, isApproval } from '../core/state.js';
 import { check, claudeCall } from '../core/gate.js';
 import { checkCodex, codexCall } from '../adapters/codex.js';
@@ -26,11 +26,6 @@ async function readStdin() {
 }
 const out = (o) => {
     process.stdout.write(JSON.stringify(o) + '\n');
-};
-const parentOf = (pid) => {
-    const r = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' });
-    const n = parseInt(String(r.stdout).trim(), 10);
-    return Number.isFinite(n) && n > 1 ? n : 0;
 };
 // Which host is calling: `--host=<name>` (or `--host <name>`) in the hook command, else PLAN_CODE_PROVIDER, else Claude Code.
 // Each host adapter in src/adapters/ maps its own payload onto the same gate and fails closed on a payload it cannot read.

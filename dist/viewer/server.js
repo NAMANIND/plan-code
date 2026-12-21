@@ -11,6 +11,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { gateOffEverywhere } from '../core/store.js';
+import { toPosix, within } from '../core/paths.js';
 import { providerInfo } from '../core/providers.js';
 import { viewerBuild } from '../core/build.js';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -308,11 +309,11 @@ function walk(dir, depth, budget) {
 // ---- safe file access: only inside this chat's own project ----
 function resolveInside(c, rel) {
     const abs = path.resolve(c.ROOT, rel);
-    if (abs !== c.ROOT && !abs.startsWith(c.ROOT + path.sep))
+    if (!within(c.ROOT, toPosix(abs)))
         return null;
     try {
         const real = fs.realpathSync(abs);
-        if (real !== c.ROOT && !real.startsWith(c.ROOT + path.sep))
+        if (!within(c.ROOT, toPosix(real)))
             return null;
         return real;
     }
@@ -389,9 +390,10 @@ function loadBaselines(c) {
     }
 }
 const norm = (c, p) => {
-    let q = p.replace(/^\.\//, '');
-    if (q.startsWith(c.ROOT + '/'))
-        q = q.slice(c.ROOT.length + 1);
+    let q = toPosix(p).replace(/^\.\//, '');
+    const root = toPosix(c.ROOT);
+    if (q.startsWith(root + '/'))
+        q = q.slice(root.length + 1);
     return q;
 };
 function relFor(c, nodePath, all) {
@@ -708,7 +710,7 @@ const server = http.createServer((req, res) => {
         return send(res, 200, { ...s, chatId: c.id, chatName: c.name, title: titleOf(c), provider: providerInfo(c.provider), ended: !!c.ended });
     }
     if (url.pathname === '/tree')
-        return send(res, 200, { root: c.ROOT, name: path.basename(c.ROOT), tree: walk(c.ROOT, 0, { n: 0 }), git: c.IS_GIT });
+        return send(res, 200, { root: toPosix(c.ROOT), name: path.basename(c.ROOT), tree: walk(c.ROOT, 0, { n: 0 }), git: c.IS_GIT });
     if (url.pathname === '/diff') {
         const rel = norm(c, url.searchParams.get('path') || '');
         const r = readLines(c, rel);
