@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { emptyPlan, applyAction, parseActions, regEntry, registryDir, stateDir, hashOf, chatLines } from './state.js';
 import { messagesFromTranscript } from './transcript.js';
+import { messagesFromCodexRollout } from '../adapters/codex.js';
 import { cleanProvider } from './providers.js';
 export const tmpRoot = () => process.env.PLAN_CODE_TMP || '/tmp';
 // Where one chat keeps its files. No session id (a host that does not give one): one chat per project folder.
@@ -226,7 +227,7 @@ export function mirrorChat(chat, transcript, working, since) {
         finally {
             fs.closeSync(fd);
         }
-        const lines = chatLines(messagesFromTranscript(buf.toString('utf8'), st.size > len), 100);
+        const lines = chatLines((chat.provider === 'codex' ? messagesFromCodexRollout : messagesFromTranscript)(buf.toString('utf8'), st.size > len), 100);
         const json = JSON.stringify({ messages: lines, working: !!working, since: since || 0 });
         if (lastChat.get(chat.id) === json)
             return;

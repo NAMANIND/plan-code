@@ -11,6 +11,11 @@
 import { spawnSync } from 'node:child_process';
 import { abandonRun, applyAction, approvedPaths, finishRun, isApproval } from '../core/state.js';
 import { check, claudeCall } from '../core/gate.js';
+import { checkCodex, codexCall } from '../adapters/codex.js';
+import { handleAntigravity, isAntigravityPayload } from '../adapters/antigravity.js';
+import { main as runCursor } from '../adapters/cursor.js';
+import { runCopilot } from '../adapters/copilot.js';
+import { runGemini } from '../adapters/gemini.js';
 import { applyPending, chatPaths, drainInbox, initChat, loadPlan, mirrorChat, pushInbox, readMeta, updatePlan, writeEntry, writeMeta, writePid } from '../core/store.js';
 const OWN = /^mcp__(?:plugin_plan-code_plan-code|plan-code)__/;
 async function readStdin() {
@@ -27,8 +32,31 @@ const parentOf = (pid) => {
     const n = parseInt(String(r.stdout).trim(), 10);
     return Number.isFinite(n) && n > 1 ? n : 0;
 };
+// Which host is calling: `--host=<name>` (or `--host <name>`) in the hook command, else PLAN_CODE_PROVIDER, else Claude Code.
+// Each host adapter in src/adapters/ maps its own payload onto the same gate and fails closed on a payload it cannot read.
+function hostName() {
+    const a = process.argv;
+    const i = a.findIndex(x => x === '--host' || x.startsWith('--host='));
+    const v = i < 0 ? '' : a[i].includes('=') ? a[i].split('=')[1] : a[i + 1] ?? '';
+    return (v || process.env.PLAN_CODE_PROVIDER || '').toLowerCase();
+}
 async function main() {
-    const input = JSON.parse(await readStdin());
+    const host = hostName();
+    if (host === 'cursor')
+        return runCursor();
+    const raw = await readStdin();
+    if (host === 'gemini')
+        return runGemini(raw);
+    if (host === 'copilot') {
+        const o = await runCopilot(raw);
+        if (o)
+            out(o);
+        return;
+    }
+    const input = JSON.parse(raw);
+    if (isAntigravityPayload(input))
+        return handleAntigravity(input, out, [process.ppid, parentOf(process.ppid)]);
+    const codex = host === 'codex';
     const ev = input.hook_event_name;
     const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
     const chat = chatPaths(cwd, input.session_id);
@@ -81,12 +109,12 @@ async function main() {
             out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...(input.tool_input ?? {}), _sid: chat.raw } } });
             return;
         }
-        const call = { ...claudeCall(tool, input.tool_input), tool };
+        const call = { ...(codex ? codexCall(tool, input.tool_input) : claudeCall(tool, input.tool_input)), tool };
         if (call.kind === 'other')
             return;
         let result;
         await updatePlan(chat, cur => {
-            const r = check(call, cur, cwd, input.tool_use_id || '');
+            const r = (codex ? checkCodex : check)(call, cur, cwd, input.tool_use_id || '');
             result = r;
             return r.plan;
         });

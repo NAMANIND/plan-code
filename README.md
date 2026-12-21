@@ -154,18 +154,26 @@ The viewer cannot start an agent turn, so the agent waits for it.
 
 The source is TypeScript in `src/`. The compiled JavaScript in `dist/` is committed, so running Plan Code needs only Node, no build. To change it: `npm install`, edit `src/`, then `npm test` (builds, then runs the tests). `npm run typecheck` checks types without building.
 
-An MCP server alone cannot stop an edit, because tools are things the model chooses to call. The hook is what makes the gate real, and it is the only part that differs between hosts. This version ships the Claude Code adapter.
+An MCP server alone cannot stop an edit, because tools are things the model chooses to call. The hook is what makes the gate real, and it is the only part that differs between hosts. Each host has a small adapter in `src/adapters/` that maps its tool call onto the same gate, and all of them fail closed on a payload they cannot read.
 
-## Other providers
+## Hosts
 
-Codex CLI, Gemini CLI and Antigravity all have hooks that can block a tool call and all speak MCP. For each one the work is:
+The plan, the viewer and the approval work in any MCP host. Edit blocking needs a host hook:
 
-1. A hook config that calls `dist/bin/hook.js` on that host's events.
-2. A `claudeCall`-style function in `src/core/gate.ts` that turns the host's tool call into `{ kind: 'edit', files }`. For Codex, edits arrive as `apply_patch`, so the paths come from the patch headers.
-3. A transcript reader (`src/core/transcript.ts`) for that host's chat file, so the viewer's chat panel and title work.
-4. A check that the host allows a tool call to wait long enough for `propose_plan`, and that its hook sees the session id.
+| Host | Edit blocking | Status |
+| --- | --- | --- |
+| Claude Code | hooks | **Tested** with live runs |
+| Gemini CLI | `BeforeTool` hook | Built from the docs, not run on the real host |
+| Cursor | `preToolUse` hook | Built from the docs, not run on the real host |
+| Codex CLI | `PreToolUse` on `apply_patch` | Built from the docs, not run on the real host. OpenAI says some shell calls are not intercepted yet |
+| Antigravity | `PreToolUse` hook | Built from the docs, not run on the real host. Hooks may fire in the CLI only |
+| OpenCode | plugin (`tool.execute.before`) | Built from the docs, not run on the real host. Subagent calls may bypass it |
+| GitHub Copilot CLI | `preToolUse` hook | Built from the docs, not run on the real host |
+| Windsurf, Cline | hooks exist, field names not confirmed | No adapter yet |
 
-Hosts with no blocking hook can still use the MCP tools and the viewer, but cannot enforce the gate.
+Setup for each host, with the exact config and what is unconfirmed, is in [`docs/hosts/`](docs/hosts). Tell the hook which host is calling with `--host=<name>` in the hook command (or `PLAN_CODE_PROVIDER=<name>`); with neither it assumes Claude Code.
+
+To add a host: write `src/adapters/<host>.ts` that turns the host's tool call into `{ kind: 'edit', files }`, add its hook config to `docs/hosts/`, and add a fixture test. Hosts with no blocking hook can still use the MCP tools and the viewer, but cannot enforce the gate.
 
 ## Good to know
 
@@ -184,7 +192,7 @@ npm test
 
 The rules and hints are tested directly, the gate has its own tests, and one end-to-end test runs a real MCP server and real hook processes through propose, approve, edit, done, typed approval, a viewer message and gate off.
 
-Status: early (0.1.0). Checked with unit tests, the end-to-end test, and live runs of `claude -p` in scratch folders. Only the Claude Code adapter exists so far.
+Status: early (0.1.0). Checked with unit tests, the end-to-end test, and live runs of `claude -p` in scratch folders. The Claude Code adapter is tested live. The other adapters are covered by unit tests built from each host's docs and have not been run on the real hosts.
 
 ## License
 

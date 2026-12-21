@@ -9,6 +9,9 @@ const KNOWN = {
     perplexity: { name: 'Perplexity', color: '#1F8A8A', icon: 'perplexity' },
     ollama: { name: 'Ollama', color: '#333333', icon: 'ollama' },
     antigravity: { name: 'Antigravity', color: '#7C5CFC' },
+    opencode: { name: 'OpenCode', color: '#211E1E' },
+    cline: { name: 'Cline', color: '#3B82F6' },
+    windsurf: { name: 'Windsurf', color: '#0B7285' },
 };
 export const DEFAULT_PROVIDER = 'claude';
 // A provider id is a short lowercase word; anything else falls back to the default.
